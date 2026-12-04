@@ -17,6 +17,7 @@ import type {
   MqttCommandPayload,
   MqttLogPayload,
 } from '@repo/contracts';
+import { parseMqttLogV2Payload } from '@repo/validators';
 
 export type LogDerivedAction =
   | { type: 'ESP32_ONLINE_CHANGED'; online: boolean }
@@ -42,28 +43,9 @@ export function buildCommandPayload(
 
 /** Parse + validate a `smarthome/logs` message. Returns null for anything off-contract. */
 export function parseLogPayload(raw: string): MqttLogPayload | null {
-  let json: any;
-  try {
-    json = JSON.parse(raw);
-  } catch (_e) {
-    return null;
-  }
-  if (!json || typeof json !== 'object' || Array.isArray(json)) return null;
-  if (typeof json.device !== 'string' || json.device.length === 0) return null;
-  if (typeof json.action !== 'string') return null;
-  if (!Number.isInteger(json.id) || json.id < 0) return null;
-  if (typeof json.success !== 'boolean') return null;
-
-  const data =
-    json.data && typeof json.data === 'object' && !Array.isArray(json.data) ? json.data : {};
-
-  return {
-    device: json.device,
-    id: json.id,
-    action: json.action,
-    success: json.success,
-    data,
-  };
+  const parsed = parseMqttLogV2Payload(raw);
+  if (!parsed.success || !parsed.data) return null;
+  return parsed.data;
 }
 
 /** Translate one firmware log into reducer actions (may be empty for unknown logs). */
@@ -110,9 +92,15 @@ export function mapLogToActions(log: MqttLogPayload): LogDerivedAction[] {
     case 'RFID_READER': {
       const tagId = typeof log.data.tagId === 'string' ? log.data.tagId.trim() : '';
       if (log.action === 'RFID_TAG_DETECTED' && UID_HEX_REGEX.test(tagId)) {
+        const result =
+          log.data.result === 'GRANTED' || log.data.result === 'DENIED'
+            ? log.data.result
+            : log.success
+            ? 'GRANTED'
+            : 'DENIED';
         actions.push({
           type: 'ACCESS_EVENT_RECEIVED',
-          event: { uid: tagId.toUpperCase(), result: log.success ? 'GRANTED' : 'DENIED' },
+          event: { uid: tagId.toUpperCase(), result },
         });
       }
       break;

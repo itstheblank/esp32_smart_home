@@ -1,6 +1,7 @@
-import React, { createContext, useContext, useReducer, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useReducer, useEffect, useCallback, useRef } from 'react';
 import { MQTT_TOPICS } from '@repo/contracts';
 import { parseLogPayload, mapLogToActions } from '../services/mqttLogAdapter';
+import { WatchdogEngine, WatchdogOptions } from '../services/watchdogEngine';
 import { useMqtt } from './MqttContext';
 import { useI18n } from './I18nContext';
 import {
@@ -8,6 +9,8 @@ import {
   INITIAL_DEVICE_STATE,
   DeviceStateModel,
 } from '../services/deviceStateMachine';
+
+export type WatchdogKey = 'light' | 'door';
 
 export interface SystemAuditViewModel {
   status: 'SECURE' | 'WARNING' | 'ALERT' | 'OFFLINE';
@@ -21,6 +24,8 @@ export interface DeviceContextValue extends DeviceStateModel {
   resolveSecurityAlert: () => void;
   resetDoorJam: () => void;
   dispatchAction: React.Dispatch<any>;
+  armWatchdog: (key: WatchdogKey, options: WatchdogOptions) => void;
+  disarmWatchdog: (key: WatchdogKey) => void;
 }
 
 const DeviceContext = createContext<DeviceContextValue | null>(null);
@@ -29,6 +34,22 @@ export const DeviceProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const { t } = useI18n();
   const { isConnected, subscribe } = useMqtt();
   const [state, dispatch] = useReducer(deviceStateReducer, INITIAL_DEVICE_STATE);
+  const watchdogRef = useRef<WatchdogEngine>(new WatchdogEngine());
+
+  useEffect(() => {
+    const watchdog = watchdogRef.current;
+    return () => {
+      watchdog.clearAll();
+    };
+  }, []);
+
+  const armWatchdog = useCallback((key: WatchdogKey, options: WatchdogOptions) => {
+    watchdogRef.current.arm(key, options);
+  }, []);
+
+  const disarmWatchdog = useCallback((key: WatchdogKey) => {
+    watchdogRef.current.disarm(key);
+  }, []);
 
   // Sync Broker status to state machine
   useEffect(() => {
@@ -41,7 +62,14 @@ export const DeviceProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const unsubLogs = subscribe(MQTT_TOPICS.LOGS, (_topic, payload) => {
       const log = parseLogPayload(payload);
       if (!log) return; // fail-closed: ignore off-contract payloads
-      mapLogToActions(log).forEach((action) => dispatch(action));
+      mapLogToActions(log).forEach((action) => {
+        if (action.type === 'LIGHT_STATE_RECEIVED' || action.type === 'LIGHT_ROLLBACK') {
+          watchdogRef.current.disarm('light');
+        } else if (action.type === 'DOOR_STATE_RECEIVED' || action.type === 'DOOR_JAM_RESET') {
+          watchdogRef.current.disarm('door');
+        }
+        dispatch(action);
+      });
     });
 
     return () => {
@@ -89,6 +117,8 @@ export const DeviceProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     resolveSecurityAlert,
     resetDoorJam,
     dispatchAction: dispatch,
+    armWatchdog,
+    disarmWatchdog,
   };
 
   return <DeviceContext.Provider value={value}>{children}</DeviceContext.Provider>;

@@ -79,7 +79,7 @@ export const RfidAccessCard: React.FC = () => {
           {t('devRfidTitle')}
         </Text>
         <Text style={[styles.cardSub, { color: theme.textSecondary }]} numberOfLines={1}>
-          RC522 (SPI GPIO 5/18/19/21)
+          RC522 (SPI GPIO 14/17/35/32/33)
         </Text>
 
         <View style={styles.statusRow}>

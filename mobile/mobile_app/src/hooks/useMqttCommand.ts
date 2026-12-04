@@ -1,4 +1,4 @@
-import { useRef, useCallback } from 'react';
+import { useCallback } from 'react';
 import {
   MQTT_TOPICS,
   ASYNC_CONFIG,
@@ -8,7 +8,6 @@ import {
 } from '@repo/contracts';
 import { useMqtt } from '../context/MqttContext';
 import { useDevice } from '../context/DeviceContext';
-import { WatchdogEngine } from '../services/watchdogEngine';
 import { buildCommandPayload } from '../services/mqttLogAdapter';
 
 export interface CommandExecutionResult {
@@ -18,9 +17,14 @@ export interface CommandExecutionResult {
 
 export function useMqttCommand() {
   const { publish } = useMqtt();
-  const { canSendCommands, lightFsm, doorFsm, dispatchAction } = useDevice();
-
-  const watchdogRef = useRef<WatchdogEngine>(new WatchdogEngine());
+  const {
+    canSendCommands,
+    lightFsm,
+    doorFsm,
+    dispatchAction,
+    armWatchdog,
+    disarmWatchdog,
+  } = useDevice();
 
   const sendLightCommand = useCallback(
     async (targetCmd: LightCommand): Promise<CommandExecutionResult> => {
@@ -45,7 +49,7 @@ export function useMqttCommand() {
         dispatchAction({ type: 'LIGHT_CMD_SENT', targetState: targetCmd });
 
         // 4. Arm Watchdog timer (3000ms)
-        watchdogRef.current.arm('light', {
+        armWatchdog('light', {
           timeoutMs: ASYNC_CONFIG.WATCHDOG_LIGHT_MS,
           onTimeout: () => {
             dispatchAction({ type: 'LIGHT_ROLLBACK' });
@@ -61,12 +65,12 @@ export function useMqttCommand() {
         );
         return { success: true };
       } catch (err: any) {
-        watchdogRef.current.disarm('light');
+        disarmWatchdog('light');
         dispatchAction({ type: 'LIGHT_ROLLBACK' });
         return { success: false, error: err.message };
       }
     },
-    [canSendCommands, lightFsm, dispatchAction, publish]
+    [canSendCommands, lightFsm, dispatchAction, armWatchdog, disarmWatchdog, publish]
   );
 
   const sendDoorCommand = useCallback(
@@ -100,7 +104,7 @@ export function useMqttCommand() {
         dispatchAction({ type: 'DOOR_CMD_SENT', targetState: targetCmd });
 
         // 5. Arm Watchdog timer (4000ms)
-        watchdogRef.current.arm('door', {
+        armWatchdog('door', {
           timeoutMs: ASYNC_CONFIG.WATCHDOG_DOOR_MS,
           onTimeout: () => {
             dispatchAction({ type: 'DOOR_JAMMED' });
@@ -116,21 +120,22 @@ export function useMqttCommand() {
         );
         return { success: true };
       } catch (err: any) {
-        watchdogRef.current.disarm('door');
+        disarmWatchdog('door');
+        dispatchAction({ type: 'DOOR_JAM_RESET' });
         return { success: false, error: err.message };
       }
     },
-    [canSendCommands, doorFsm, dispatchAction, publish]
+    [canSendCommands, doorFsm, dispatchAction, armWatchdog, disarmWatchdog, publish]
   );
 
   // Helper to manually disarm when state confirmation is received
   const confirmLightState = useCallback(() => {
-    watchdogRef.current.disarm('light');
-  }, []);
+    disarmWatchdog('light');
+  }, [disarmWatchdog]);
 
   const confirmDoorState = useCallback(() => {
-    watchdogRef.current.disarm('door');
-  }, []);
+    disarmWatchdog('door');
+  }, [disarmWatchdog]);
 
   return {
     sendLightCommand,

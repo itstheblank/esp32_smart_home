@@ -74,6 +74,46 @@ describe('MQTT contract v2 adapter (smarthome/cmd + smarthome/logs)', () => {
       type: 'ACCESS_EVENT_RECEIVED',
       event: { uid: 'A1B2C3D4', result: 'GRANTED' },
     });
+    expect(
+      mapLogToActions(
+        log({
+          device: 'RFID_READER',
+          action: 'RFID_TAG_DETECTED',
+          success: true,
+          data: { tagId: 'DEADBEEF', tagLen: 8, result: 'DENIED' },
+        })
+      )
+    ).toContainEqual({
+      type: 'ACCESS_EVENT_RECEIVED',
+      event: { uid: 'DEADBEEF', result: 'DENIED' },
+    });
+    expect(
+      mapLogToActions(
+        log({
+          device: 'RFID_READER',
+          action: 'RFID_TAG_DETECTED',
+          success: false,
+          data: { tagId: 'CAFEBABE', tagLen: 8 },
+        })
+      )
+    ).toContainEqual({
+      type: 'ACCESS_EVENT_RECEIVED',
+      event: { uid: 'CAFEBABE', result: 'DENIED' },
+    });
+  });
+
+  it('rejects logs exceeding 192 UTF-8 bytes or missing data object', () => {
+    const oversized = JSON.stringify({
+      device: 'SYSTEM',
+      id: 0,
+      action: 'INFO',
+      success: true,
+      data: { msg: 'x'.repeat(200) },
+    });
+    expect(parseLogPayload(oversized)).toBeNull();
+    expect(
+      parseLogPayload(JSON.stringify({ device: 'LIGHT', id: 1, action: 'ON', success: true }))
+    ).toBeNull();
   });
 
   it('ignores unknown devices', () => {

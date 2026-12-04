@@ -93,6 +93,8 @@ export const MqttProvider: React.FC<{
   const clientRef = useRef<Paho.Client | null>(null);
   const dispatcherRef = useRef<SubscriptionDispatcher>(new SubscriptionDispatcher());
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectAttemptRef = useRef(0);
+  const scheduleReconnectRef = useRef<() => void>(() => {});
   const isManuallyDisconnectedRef = useRef(false);
   const configRef = useRef(config);
   configRef.current = config;
@@ -125,7 +127,7 @@ export const MqttProvider: React.FC<{
           setStatus('DISCONNECTED');
           if (responseObject.errorCode !== 0) {
             setLastError(responseObject.errorMessage);
-            scheduleReconnect();
+            scheduleReconnectRef.current();
           }
         };
 
@@ -140,6 +142,7 @@ export const MqttProvider: React.FC<{
           timeout: 10,
           onSuccess: () => {
             setStatus('CONNECTED');
+            reconnectAttemptRef.current = 0;
             setReconnectAttempt(0);
             setLastError(null);
 
@@ -149,16 +152,15 @@ export const MqttProvider: React.FC<{
           onFailure: (err) => {
             setStatus('DISCONNECTED');
             setLastError(err.errorMessage);
-            scheduleReconnect();
+            scheduleReconnectRef.current();
           },
         });
       } catch (err: any) {
         setStatus('DISCONNECTED');
         setLastError(err.message ?? t('mqttClientError'));
-        scheduleReconnect();
+        scheduleReconnectRef.current();
       }
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [t]
   );
 
@@ -166,13 +168,18 @@ export const MqttProvider: React.FC<{
     if (isManuallyDisconnectedRef.current) return;
 
     clearReconnectTimer();
-    const waitMs = calculateBackoffWithJitter(reconnectAttempt);
-    setReconnectAttempt((prev) => prev + 1);
+    const attempt = reconnectAttemptRef.current;
+    const waitMs = calculateBackoffWithJitter(attempt);
+    const nextAttempt = attempt + 1;
+    reconnectAttemptRef.current = nextAttempt;
+    setReconnectAttempt(nextAttempt);
 
     reconnectTimerRef.current = setTimeout(() => {
       connectInternal(configRef.current);
     }, waitMs);
-  }, [reconnectAttempt, connectInternal]);
+  }, [connectInternal]);
+
+  scheduleReconnectRef.current = scheduleReconnect;
 
   const saveConfigToStorage = (target: BrokerConfig) => {
     AsyncStorage.setItem(STORAGE_BROKER_CONFIG_KEY, JSON.stringify(target)).catch(() => {});
@@ -184,6 +191,8 @@ export const MqttProvider: React.FC<{
   const connect = useCallback(
     (customConfig?: Partial<BrokerConfig> | string, port?: number, path?: string) => {
       isManuallyDisconnectedRef.current = false;
+      reconnectAttemptRef.current = 0;
+      setReconnectAttempt(0);
       let target: BrokerConfig = { ...configRef.current };
       let hasChanged = false;
 
@@ -212,6 +221,8 @@ export const MqttProvider: React.FC<{
 
   const disconnect = useCallback(() => {
     isManuallyDisconnectedRef.current = true;
+    reconnectAttemptRef.current = 0;
+    setReconnectAttempt(0);
     clearReconnectTimer();
     if (clientRef.current && clientRef.current.isConnected()) {
       clientRef.current.disconnect();

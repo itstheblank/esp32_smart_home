@@ -41,5 +41,18 @@ describe("Internationalization Dictionary Parity & Formatter", () => {
     expect(translations.vi.mqttSendNotConnected).toBe("Không thể gửi lệnh: Chưa kết nối tới Broker");
     expect(translations.en.mqttSendNotConnected).toBe("Cannot send command: Broker not connected");
   });
+
+  it("should align GPIO pin labels and greeting across Vietnamese and English", () => {
+    expect(translations.vi.greeting).toBe("Xin chào Limi");
+    expect(translations.en.greeting).toBe("Hi, Limi");
+    expect(translations.vi.devLightSub).toContain("GPIO 4");
+    expect(translations.en.devLightSub).toContain("GPIO 4");
+    expect(translations.vi.notifPopupLightOnDesc).toContain("GPIO 4");
+    expect(translations.en.notifPopupLightOnDesc).toContain("GPIO 4");
+    expect(translations.vi.notifPopupLightOffDesc).toContain("GPIO 4");
+    expect(translations.en.notifPopupLightOffDesc).toContain("GPIO 4");
+    expect(translations.vi.quickActionLightsOffDesc).toContain("GPIO 4");
+    expect(translations.en.quickActionLightsOffDesc).toContain("GPIO 4");
+  });
 });
 

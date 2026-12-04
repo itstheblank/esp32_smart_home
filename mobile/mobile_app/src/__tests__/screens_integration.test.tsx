@@ -13,6 +13,7 @@ import { ActivityLogScreen } from '../screens/ActivityLogScreen';
 import { DashboardScreen } from '../screens/DashboardScreen';
 import { FloatingDockBar } from '../components/navigation/FloatingDockBar';
 import { AppHeader } from '../components/navigation/AppHeader';
+import { QuickActionsModal } from '../components/common/QuickActionsModal';
 
 function TestWrapper({ children }: { children: React.ReactNode }) {
   return (
@@ -42,7 +43,7 @@ describe('Screen Definitions & Full App Render Verification', () => {
         <AppHeader />
       </TestWrapper>
     );
-    expect(html).toContain('Xin chào Ye Min');
+    expect(html).toContain('Xin chào Limi');
     expect(html).toContain('VI');
   });
 
@@ -54,10 +55,23 @@ describe('Screen Definitions & Full App Render Verification', () => {
         <FloatingDockBar currentTab="home" onSelectTab={() => {}} />
       </TestWrapper>
     );
-    expect(html).toContain('Xin chào Ye Min');
+    expect(html).toContain('Xin chào Limi');
     expect(html).toContain('+35%');
     expect(html).toContain('Đèn Chiếu Sáng');
+    expect(html).toContain('Relay / LED (GPIO 4)');
     expect(html).toContain('Cửa Thông Minh');
+    expect(html).toContain('HC-SR501 (GPIO 39)');
+    expect(html).toContain('RC522 (SPI GPIO 14/17/35/32/33)');
+  });
+
+  it('renders QuickActionsModal using localized pin-contract descriptions', () => {
+    const html = renderToStaticMarkup(
+      <TestWrapper>
+        <QuickActionsModal visible={true} onClose={() => {}} />
+      </TestWrapper>
+    );
+    expect(html).toContain('SG90 Servo (GPIO 2)');
+    expect(html).toContain('Relay GPIO 4');
   });
 
   it('renders ActivityLogScreen with SystemAuditCard inside full provider tree without errors', () => {

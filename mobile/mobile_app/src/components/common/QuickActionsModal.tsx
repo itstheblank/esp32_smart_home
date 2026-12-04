@@ -93,7 +93,7 @@ export const QuickActionsModal: React.FC<QuickActionsModalProps> = ({
                       {t('quickActionArmAll')}
                     </Text>
                     <Text style={[styles.actionDesc, { color: theme.textSecondary }]}>
-                      SG90 Servo ngậm chốt an toàn
+                      {t('quickActionArmAllDesc')}
                     </Text>
                   </View>
                 </TouchableOpacity>
@@ -115,7 +115,7 @@ export const QuickActionsModal: React.FC<QuickActionsModalProps> = ({
                       {t('quickActionLightsOff')}
                     </Text>
                     <Text style={[styles.actionDesc, { color: theme.textSecondary }]}>
-                      Tắt Relay GPIO 2 tiết kiệm điện
+                      {t('quickActionLightsOffDesc')}
                     </Text>
                   </View>
                 </TouchableOpacity>
@@ -137,7 +137,7 @@ export const QuickActionsModal: React.FC<QuickActionsModalProps> = ({
                       {t('quickActionClearAlert')}
                     </Text>
                     <Text style={[styles.actionDesc, { color: theme.textSecondary }]}>
-                      Đặt lại cảnh báo thẻ lạ về 100%
+                      {t('quickActionClearAlertDesc')}
                     </Text>
                   </View>
                 </TouchableOpacity>

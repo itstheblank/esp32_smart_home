@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { View, StyleSheet, Platform } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -30,6 +30,52 @@ import { InAppNotificationToast } from './components/common/InAppNotificationToa
 
 const STORAGE_UNLOCKED_KEY = 'APP_IS_UNLOCKED';
 const STORAGE_TAB_KEY = 'APP_CURRENT_TAB';
+const STORAGE_NOTIF_STATE_KEY = 'SMARTHOME_NOTIF_CFG_STATE';
+
+interface NotifPreferences {
+  doorToggle: boolean;
+  lightToggle: boolean;
+  securityAck: boolean;
+  brokerStatus: boolean;
+  deniedAlert: boolean;
+  doorOpen: boolean;
+  motionAlert: boolean;
+  lwtAlert: boolean;
+}
+
+const DEFAULT_NOTIF_PREFS: NotifPreferences = {
+  doorToggle: true,
+  lightToggle: true,
+  securityAck: true,
+  brokerStatus: true,
+  deniedAlert: true,
+  doorOpen: true,
+  motionAlert: true,
+  lwtAlert: true,
+};
+
+function parseNotifPrefs(raw: string | null | undefined): NotifPreferences {
+  if (!raw) return DEFAULT_NOTIF_PREFS;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return { ...DEFAULT_NOTIF_PREFS, ...parsed };
+    }
+  } catch (_) {}
+  return DEFAULT_NOTIF_PREFS;
+}
+
+function readWebNotifPrefs(): NotifPreferences | null {
+  if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const saved = window.localStorage.getItem(STORAGE_NOTIF_STATE_KEY);
+      if (saved !== null) {
+        return parseNotifPrefs(saved);
+      }
+    } catch (_) {}
+  }
+  return null;
+}
 
 interface ToastState {
   visible: boolean;
@@ -59,7 +105,14 @@ function MainApp() {
 
   const { isDarkMode, theme } = useTheme();
   const { isConnected } = useMqtt();
-  const { isSecurityAlert, lastAccessEvent, esp32Online, doorFsm } = useDevice();
+  const {
+    lightState,
+    doorState,
+    motionState,
+    lastAccessEvent,
+    esp32Online,
+    doorFsm,
+  } = useDevice();
   const { appendLog } = useAppLogs();
   const { t } = useI18n();
 
@@ -113,21 +166,101 @@ function MainApp() {
     description: '',
   });
 
-  const lastDeniedAlertRef = useRef(false);
-  const lastDoorJammedRef = useRef(false);
-  const lastLwtOfflineRef = useRef(false);
-
-  // Watch for security alerts (RFID Denied) on transition
+  const mountedRef = useRef(true);
   useEffect(() => {
-    if (isSecurityAlert && lastAccessEvent && lastAccessEvent.result === 'DENIED') {
-      if (!lastDeniedAlertRef.current) {
-        lastDeniedAlertRef.current = true;
-        setToast({
-          visible: true,
-          type: 'error',
-          title: t('notifPopupDeniedTitle'),
-          description: t('notifPopupDeniedDesc', { uid: lastAccessEvent.uid }),
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const showToastIfEnabled = useCallback(
+    (prefKey: keyof NotifPreferences, nextToast: Omit<ToastState, 'visible'>) => {
+      const webPrefs = readWebNotifPrefs();
+      if (webPrefs) {
+        if (webPrefs[prefKey] !== false) {
+          setToast({ visible: true, ...nextToast });
+        }
+        return;
+      }
+      AsyncStorage.getItem(STORAGE_NOTIF_STATE_KEY)
+        .then((saved) => {
+          if (!mountedRef.current) return;
+          const prefs = parseNotifPrefs(saved);
+          if (prefs[prefKey] !== false) {
+            setToast({ visible: true, ...nextToast });
+          }
+        })
+        .catch(() => {
+          if (!mountedRef.current) return;
+          setToast({ visible: true, ...nextToast });
         });
+    },
+    []
+  );
+
+  const prevLightStateRef = useRef(lightState);
+  const prevDoorStateRef = useRef(doorState);
+  const prevMotionStateRef = useRef(motionState);
+  const prevAccessEventRef = useRef(lastAccessEvent);
+  const prevEsp32OnlineRef = useRef(esp32Online);
+  const hasSeenEspOnlineRef = useRef(esp32Online);
+  const prevIsConnectedRef = useRef(isConnected);
+  const lastDoorJammedRef = useRef(doorFsm === 'JAMMED');
+
+  // Watch for Light state transitions
+  useEffect(() => {
+    if (lightState !== prevLightStateRef.current) {
+      prevLightStateRef.current = lightState;
+      appendLog('LIGHT', 'INFO', 'LOG_LIGHT_STATE', { state: lightState }, 'smarthome/logs');
+      showToastIfEnabled('lightToggle', {
+        type: 'info',
+        title: lightState === 'ON' ? t('notifPopupLightOnTitle') : t('notifPopupLightOffTitle'),
+        description: lightState === 'ON' ? t('notifPopupLightOnDesc') : t('notifPopupLightOffDesc'),
+      });
+    }
+  }, [lightState, appendLog, showToastIfEnabled, t]);
+
+  // Watch for Door state transitions
+  useEffect(() => {
+    if (doorState !== prevDoorStateRef.current) {
+      prevDoorStateRef.current = doorState;
+      appendLog('DOOR', 'INFO', 'LOG_DOOR_STATE', { state: doorState }, 'smarthome/logs');
+      showToastIfEnabled('doorToggle', {
+        type: 'info',
+        title: doorState === 'OPEN' ? t('notifPopupDoorOpenedTitle') : t('notifPopupDoorClosedTitle'),
+        description:
+          doorState === 'OPEN' ? t('notifPopupDoorOpenedDesc') : t('notifPopupDoorClosedDesc'),
+      });
+    }
+  }, [doorState, appendLog, showToastIfEnabled, t]);
+
+  // Watch for Motion sensor transitions
+  useEffect(() => {
+    if (motionState !== prevMotionStateRef.current) {
+      prevMotionStateRef.current = motionState;
+      appendLog(
+        'MOTION',
+        'INFO',
+        motionState === 'DETECTED' ? 'LOG_PIR_MOTION' : 'LOG_PIR_CLEAR',
+        {},
+        'smarthome/logs'
+      );
+      if (motionState === 'DETECTED') {
+        showToastIfEnabled('motionAlert', {
+          type: 'warning',
+          title: t('notifPopupMotionTitle'),
+          description: t('notifPopupMotionDesc'),
+        });
+      }
+    }
+  }, [motionState, appendLog, showToastIfEnabled, t]);
+
+  // Watch for every RFID access event (GRANTED and DENIED)
+  useEffect(() => {
+    if (lastAccessEvent && lastAccessEvent !== prevAccessEventRef.current) {
+      prevAccessEventRef.current = lastAccessEvent;
+      if (lastAccessEvent.result === 'DENIED') {
         appendLog(
           'SECURITY',
           'ERROR',
@@ -135,11 +268,22 @@ function MainApp() {
           { uid: lastAccessEvent.uid, res: 'DENIED' },
           'smarthome/logs'
         );
+        showToastIfEnabled('deniedAlert', {
+          type: 'error',
+          title: t('notifPopupDeniedTitle'),
+          description: t('notifPopupDeniedDesc', { uid: lastAccessEvent.uid }),
+        });
+      } else {
+        appendLog(
+          'SECURITY',
+          'INFO',
+          'LOG_RFID_SCAN',
+          { uid: lastAccessEvent.uid, res: 'GRANTED' },
+          'smarthome/logs'
+        );
       }
-    } else if (!isSecurityAlert) {
-      lastDeniedAlertRef.current = false;
     }
-  }, [isSecurityAlert, lastAccessEvent, t, appendLog]);
+  }, [lastAccessEvent, appendLog, showToastIfEnabled, t]);
 
   // Watch for Door Jam on transition
   useEffect(() => {
@@ -159,23 +303,47 @@ function MainApp() {
     }
   }, [doorFsm, t, appendLog]);
 
-  // Watch for ESP32 LWT Offline on transition
+  // Watch for ESP32 Online / LWT Offline transitions
   useEffect(() => {
-    if (isConnected && !esp32Online) {
-      if (!lastLwtOfflineRef.current) {
-        lastLwtOfflineRef.current = true;
-        setToast({
-          visible: true,
+    if (esp32Online !== prevEsp32OnlineRef.current) {
+      prevEsp32OnlineRef.current = esp32Online;
+      if (esp32Online) {
+        appendLog('SYSTEM', 'INFO', 'LOG_ESP_ONLINE', {}, 'smarthome/logs');
+        if (hasSeenEspOnlineRef.current) {
+          showToastIfEnabled('lwtAlert', {
+            type: 'success',
+            title: t('notifPopupReconnectedTitle'),
+            description: t('notifPopupReconnectedDesc'),
+          });
+        }
+        hasSeenEspOnlineRef.current = true;
+      } else {
+        appendLog('SYSTEM', 'WARN', 'LOG_ESP_OFFLINE', {}, 'smarthome/logs');
+        showToastIfEnabled('lwtAlert', {
           type: 'warning',
           title: t('notifPopupLwtTitle'),
           description: t('notifPopupLwtDesc'),
         });
-        appendLog('SYSTEM', 'WARN', 'LOG_ESP_OFFLINE');
       }
-    } else {
-      lastLwtOfflineRef.current = false;
     }
-  }, [isConnected, esp32Online, t, appendLog]);
+  }, [esp32Online, appendLog, showToastIfEnabled, t]);
+
+  // Watch for Broker connect / disconnect transitions
+  useEffect(() => {
+    if (isConnected !== prevIsConnectedRef.current) {
+      prevIsConnectedRef.current = isConnected;
+      if (isConnected) {
+        appendLog('SYSTEM', 'INFO', 'LOG_BROKER_CONNECTED');
+        showToastIfEnabled('brokerStatus', {
+          type: 'success',
+          title: t('notifPopupMqttOkTitle'),
+          description: t('notifPopupMqttOkDesc'),
+        });
+      } else {
+        appendLog('SYSTEM', 'WARN', 'LOG_BROKER_DISCONNECTED');
+      }
+    }
+  }, [isConnected, appendLog, showToastIfEnabled, t]);
 
   if (!isUnlocked) {
     return <SplashScreen onUnlock={handleUnlock} />;

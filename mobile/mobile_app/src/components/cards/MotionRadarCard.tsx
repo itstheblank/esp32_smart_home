@@ -60,7 +60,7 @@ export const MotionRadarCard: React.FC = () => {
           {t('devMotionTitle')}
         </Text>
         <Text style={[styles.cardSub, { color: theme.textSecondary }]} numberOfLines={1}>
-          HC-SR501 (GPIO 13)
+          HC-SR501 (GPIO 39)
         </Text>
 
         <View style={styles.statusRow}>
