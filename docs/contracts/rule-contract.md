@@ -152,6 +152,6 @@ The Python web service (`server/services/rule_engine.py`, detailed in `server/RE
 - **Actions:**
   - `command`: validated via `validate_command_payload()` (`LIGHT`: `ON`/`OFF`, `DOOR`: `OPEN`/`CLOSE`, <= 192 bytes) and published to `smarthome/cmd`. Supports optional timed revert (`durationSec > 0` requires `offAction`).
   - `notify`: emits an in-memory `SYSTEM` / `RULE_FIRED` log entry on internal topic `smarthome/rules` for SSE dashboard clients (never published to the MQTT broker).
-  - `webhook`: dispatches an async HTTP POST (`http://` or `https://`, blocking loopback/private/link-local hosts).
-- **Protected Policy Enforcement:** `RuleEngine._validate_rule_spec()` rejects any `command` action (including timed `offAction`) targeting `device == "DOOR"` and `action == "OPEN"` with: `"Protected policy: dynamic rules cannot issue DOOR OPEN (RFID whitelist only)"`.
+  - `webhook`: dispatches an async HTTP POST (`http://` or `https://`, blocking loopback/link-local/unspecified hosts).
+- **Protected Policy Enforcement:** `RuleEngine._validate()` rejects any `command` action (including timed `offAction`) targeting `device == "DOOR"` and `action == "OPEN"` with: `"Protected policy: dynamic rules cannot issue DOOR OPEN (RFID whitelist only)"`.
 - **Persistence & API:** Stored in `server/data/rules.json`; managed via `/api/rules`, `/api/rules/{id}`, `/api/rules/{id}/toggle`, `/api/rules/test`, and `/api/rules/events`.
