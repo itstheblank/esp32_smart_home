@@ -106,13 +106,17 @@ Every message published to `smarthome/logs` follows this general schema:
 
 #### The `data` Field
 The `data` object provides structured context when an event requires extra parameters:
-- For devices with structured event data (such as RFID readers mirroring `RfidReaderEventData`), `data` includes relevant fields such as:
+- For `RFID_READER` `RFID_TAG_DETECTED` logs (mirroring `RfidReaderEventData` serialized by `LogService::logRfid()`), `data` includes:
   ```json
   "data": {
-    "tagId": "<hex-string>",
-    "tagLen": <integer>
+    "tagId": "<uppercase-hex-string>",
+    "tagLen": <integer-byte-count>,
+    "result": "GRANTED" | "DENIED"
   }
   ```
+  - `tagId`: Uppercase hexadecimal UID without separators (e.g. `"12345678"`).
+  - `tagLen`: **Raw UID byte count** (not hex string length; e.g. `4` bytes for an 8-character hex UID, `7` bytes for a 14-character hex UID, capped at `8` bytes by `RfidReaderEventData`).
+  - `result`: Authorization outcome (`"GRANTED"` when `success` is `true`, `"DENIED"` when `success` is `false`).
 - For actions/events without extra metadata, `data` is an empty object: `{}`.
 
 ---
@@ -139,10 +143,12 @@ The `data` object provides structured context when an event requires extra param
   "success": true,
   "data": {
     "tagId": "12345678",
-    "tagLen": 8
+    "tagLen": 4,
+    "result": "GRANTED"
   }
 }
 ```
+> **Note:** `tagLen` is `4` because `"12345678"` represents 4 raw UID bytes (2 hex chars per byte). When a card is rejected, `success` is `false` and `data.result` is `"DENIED"`.
 
 ---
 
@@ -166,7 +172,30 @@ Mapping rules used by the app:
 - `LIGHT` `ON`/`OFF` → light state; `DOOR` `OPEN`/`CLOSE` → door state `OPEN`/`CLOSED`.
 - `success: false` on `LIGHT`/`DOOR` → app rolls the pending command back to the last confirmed state.
 - `MOTION_SENSOR` `MOTION_DETECTED`/`MOTION_CLEAR` → motion `DETECTED`/`CLEAR`.
-- `RFID_READER` `RFID_TAG_DETECTED` → access event with `uid = data.tagId`, `GRANTED` if `success` else `DENIED`.
+- `RFID_READER` `RFID_TAG_DETECTED` → access event with `uid = data.tagId` (uppercased), reading `data.result` (`"GRANTED"` or `"DENIED"`) when present and falling back to `"GRANTED"` if `success` else `"DENIED"`.
 - The app connects over MQTT WebSocket (`ws://<broker>:8083/mqtt`), exposed by `docker-compose.yml`.
 
 Machine-readable summary for tests/CI: `docs/contracts/mqtt-contract.json` (version `2.0.0`).
+
+---
+
+## 5. Server-internal notification topic (non-MQTT)
+
+The Python web service (`server/`) defines `Config.TOPIC_RULES = "smarthome/rules"` in `server/config.py`:
+
+- **Transport:** **In-memory only** — never published to or subscribed on the MQTT broker (`smarthome/cmd` and `smarthome/logs` remain the only two broker topics).
+- **Producer:** `RuleEngine._add_notify_log()` in `server/services/rule_engine.py`, when a server rule executes a `notify` action.
+- **Payload shape:** Synthetic log entry pushed into `LogStore` and streamed to dashboard SSE clients:
+  ```json
+  {
+    "time": "HH:MM:SS",
+    "topic": "smarthome/rules",
+    "device": "SYSTEM",
+    "id": "",
+    "action": "RULE_FIRED",
+    "success": true,
+    "data": { "rule": "<rule-name>", "message": "<text>" },
+    "raw": "[RULE] <rule-name>: <text>"
+  }
+  ```
+- **Loop prevention:** `RuleEngine.handle_log()` ignores entries whose `topic` equals `smarthome/rules`.

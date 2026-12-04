@@ -100,6 +100,20 @@ export type SystemOnlineState = (typeof SYSTEM_ONLINE_STATES)[number];
 export const ACCESS_RESULTS = ["GRANTED", "DENIED"] as const;
 export type AccessResult = (typeof ACCESS_RESULTS)[number];
 
+/**
+ * Structured `data` payload emitted by firmware `RFID_READER` on `RFID_TAG_DETECTED`
+ * (matches `rfidDataSchema` in `docs/contracts/mqtt-contract.json` v2.0.0).
+ */
+export interface RfidTagData {
+  /** Uppercase hexadecimal UID without separators (2..16 hex chars, up to 8 bytes). */
+  tagId: string;
+  /** Raw UID byte count (e.g., 4 for an 8-character hex UID, max 8). */
+  tagLen: number;
+  /** Authorization outcome; optional for backward compatibility with legacy logs. */
+  result?: AccessResult;
+}
+
+/** Normalized RFID access event consumed by mobile UI state/history. */
 export interface AccessEventPayload {
   uid: string;
   result: AccessResult;
