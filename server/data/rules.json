@@ -33,7 +33,7 @@
     "lastTriggeredTs": 1794199542.3956635
   },
   {
-    "name": "Master card C44E0307 - Light 5s + Door 5s",
+    "name": "Master card C44E0307 - Light 5s",
     "enabled": true,
     "match": {
       "device": "RFID_READER",
@@ -56,15 +56,6 @@
         "data": {},
         "durationSec": 5.0,
         "offAction": "OFF"
-      },
-      {
-        "type": "command",
-        "device": "DOOR",
-        "id": 1,
-        "action": "OPEN",
-        "data": {},
-        "durationSec": 5.0,
-        "offAction": "CLOSE"
       }
     ],
     "cooldownSec": 0.0,

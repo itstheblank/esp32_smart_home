@@ -4,5 +4,7 @@
 #define LOCAL_WIFI_SSID "YOUR_WIFI_SSID"
 #define LOCAL_WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
 #define LOCAL_MQTT_BROKER "192.168.137.1"
+// Optional override for RFID allowlist (single UID or comma-separated literals):
+// #define LOCAL_RFID_ALLOWED_UID "C44E0307"
 
 #endif // CONFIG_LOCAL_H

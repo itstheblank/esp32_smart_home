@@ -70,8 +70,12 @@ const unsigned long MOTION_NO_MOTION_TIMEOUT_MS = 10000;
 // ==========================================
 // RFID ACCESS CONTROL
 // ==========================================
-// Add each authorized card UID here after reading it from Serial Monitor.
+// Add each authorized card UID here or define LOCAL_RFID_ALLOWED_UID in src/config.local.h.
 const char *const RFID_ALLOWED_UIDS[] = {
-    "A1B2C3D4", // Example only -- replace before final demo.
+#ifdef LOCAL_RFID_ALLOWED_UID
+    LOCAL_RFID_ALLOWED_UID,
+#else
+    "C44E0307",
+#endif
 };
 const size_t RFID_ALLOWED_UID_COUNT = sizeof(RFID_ALLOWED_UIDS) / sizeof(RFID_ALLOWED_UIDS[0]);

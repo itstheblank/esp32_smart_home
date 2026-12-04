@@ -4,6 +4,9 @@
 #include "devices/actuators/light.h"
 #include "devices/actuators/door.h"
 
+using LightCommandCallback = void (*)(LightAction action);
+using DoorCommandCallback = void (*)(DoorAction action);
+
 class CommandDispatcher
 {
 public:
@@ -19,6 +22,10 @@ public:
   // Binds the actuators and registers the MQTT command subscription to TOPIC_CMD
   void begin(Light *light, Door *door);
 
+  // Registers optional observer callbacks invoked after a valid MQTT command executes
+  void setLightCommandCallback(LightCommandCallback cb) { lightCommandCb = cb; }
+  void setDoorCommandCallback(DoorCommandCallback cb) { doorCommandCb = cb; }
+
   // Parses and routes incoming JSON commands from smarthome/cmd
   void dispatch(const char *payload, unsigned int length);
 
@@ -27,6 +34,8 @@ private:
 
   Light *light = nullptr;
   Door *door = nullptr;
+  LightCommandCallback lightCommandCb = nullptr;
+  DoorCommandCallback doorCommandCb = nullptr;
 };
 
 #endif // COMMAND_DISPATCHER_H

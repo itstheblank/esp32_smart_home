@@ -61,7 +61,10 @@ void CommandDispatcher::dispatch(const char *payload, unsigned int length)
       LogService::instance().logAction("LIGHT", id, action, false);
       return;
     }
-    light->executeAction(lightAction); // Device logs itself on execution
+    if (light->executeAction(lightAction) && lightCommandCb != nullptr) // Device logs itself on execution
+    {
+      lightCommandCb(lightAction);
+    }
   }
   else if (strcmp(device, "DOOR") == 0 && door && id == door->getId())
   {
@@ -72,7 +75,10 @@ void CommandDispatcher::dispatch(const char *payload, unsigned int length)
       LogService::instance().logAction("DOOR", id, action, false);
       return;
     }
-    door->executeAction(doorAction); // Device logs itself on execution
+    if (door->executeAction(doorAction) && doorCommandCb != nullptr) // Device logs itself on execution
+    {
+      doorCommandCb(doorAction);
+    }
   }
   else
   {

@@ -21,6 +21,7 @@ RfidReaderEventData RfidReader::loop()
   RfidReaderEventData event;
   event.event = RfidReaderEvent::NONE;
   event.tagLen = 0;
+  event.authorized = false;
 
   if (!reader.PICC_IsNewCardPresent() || !reader.PICC_ReadCardSerial())
     return event;
@@ -28,10 +29,11 @@ RfidReaderEventData RfidReader::loop()
   event.event = RfidReaderEvent::RFID_TAG_DETECTED;
   event.tagLen = reader.uid.size < sizeof(event.tagId) ? reader.uid.size : sizeof(event.tagId);
   memcpy(event.tagId, reader.uid.uidByte, event.tagLen);
-  Serial.printf("=> RFID tag read (%u bytes)\n", event.tagLen);
+  event.authorized = rfid_is_uid_allowed(event.tagId, event.tagLen, RFID_ALLOWED_UIDS, RFID_ALLOWED_UID_COUNT);
+  Serial.printf("=> RFID tag read (%u bytes, %s)\n", event.tagLen, event.authorized ? "GRANTED" : "DENIED");
 
   // Directly log the RFID event to smarthome/logs
-  LogService::instance().logRfid(id, event.tagId, event.tagLen, true);
+  LogService::instance().logRfid(id, event.tagId, event.tagLen, event.authorized);
 
   // Always release the card so it is not re-read.
   reader.PICC_HaltA();
