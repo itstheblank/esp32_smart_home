@@ -7,12 +7,14 @@ log entry on smarthome/logs (<= 192 UTF-8 bytes, retain=False, shaped like
 LogService::logAction in src/core/log_service.cpp).
 
 Sim mode (default): starts scripts/fake_esp32.py as a subprocess and runs
-the full battery - ONLINE announcement, Light ON/OFF, Door OPEN/CLOSE,
-malformed / invalid-field / unknown-device command rejection (success:false),
-PIR motion toggle via the fake device's stdin triggers, an RFID tag event,
-the <= 192 B + retain=False invariants, non-retained log readback, --replay
-support, clean Ctrl+C shutdown (OFFLINE log before DISCONNECT) and the
-broker LWT OFFLINE log on SIGKILL.
+the full battery - ONLINE announcement (the runner subscribes to
+smarthome/logs before spawning the device, so the live SYSTEM ONLINE log
+must be observed; the command-roundtrip fallback is board-mode only),
+Light ON/OFF, Door OPEN/CLOSE, malformed / invalid-field / unknown-device
+command rejection (success:false), PIR motion toggle via the fake device's
+stdin triggers, an RFID tag event, the <= 192 B + retain=False invariants,
+non-retained log readback, --replay support, clean Ctrl+C shutdown
+(OFFLINE log before DISCONNECT) and the broker LWT OFFLINE log on SIGKILL.
 
 Board mode (--board): runs the core battery against an already-connected
 device (the real ESP32 or a manually started fake_esp32.py). Hardware-only
@@ -293,11 +295,22 @@ def command_expect(ctl, obs, args, command, criteria):
             say(f"retrying {json.dumps(command, separators=(',', ':'))} (QoS 0 delivery race)")
 
 
-def run_battery_core(stack, args, book, device=None):
-    """Checks shared by sim and board mode (everything reachable by command)."""
+def run_battery_core(stack, args, book, device=None, observer=None, strict_online=False):
+    """Checks shared by sim and board mode (everything reachable by command).
+
+    observer: an already-created Observer (sim mode passes one that was
+    subscribed to smarthome/logs BEFORE the device was spawned, so the live
+    ONLINE announcement cannot be missed).
+    strict_online: when the ONLINE announcement is missed, fail the check
+    instead of falling back to a command round-trip (sim mode). Board mode
+    keeps the fallback because its device connected before the runner."""
     with ExitStack() as stack2:
         ctl = connect_as(stack2, args, "goldenctl")
-        obs = Observer(stack2, args, [LOG_TOPIC])
+        if observer is None:
+            obs = Observer(stack2, args, [LOG_TOPIC])
+        else:
+            obs = observer
+            stack2.callback(obs.sock.close)
 
         def online():
             criteria = {"device": "SYSTEM", "id": 0, "action": "ONLINE", "success": True}
@@ -312,6 +325,12 @@ def run_battery_core(stack, args, book, device=None):
                 say(f"PASS device announces ONLINE: observed smarthome/logs "
                     f"{found[1].decode('utf-8')} (retain={found[2]})")
                 return
+            if strict_online:
+                raise CheckFailure(
+                    "no live SYSTEM ONLINE announcement on smarthome/logs within 6.0s "
+                    "(sim mode subscribes before spawning the device, so the "
+                    "announcement must be observed, not inferred)"
+                )
             # The announcement is non-retained (contract v2.0.0), so a runner
             # subscribing after an already-connected board cannot read it back.
             # Prove device connectivity with a command round-trip instead.
@@ -320,7 +339,11 @@ def run_battery_core(stack, args, book, device=None):
             command_expect(ctl, obs, args,
                            {"device": "LIGHT", "id": LIGHT_ID, "action": "ON", "data": {}},
                            {"device": "LIGHT", "id": LIGHT_ID, "action": "ON", "success": True})
-        book.run("device is reachable (ONLINE announcement or command round-trip)", online)
+        book.run(
+            "device announces ONLINE" if strict_online
+            else "device is reachable (ONLINE announcement or command round-trip)",
+            online,
+        )
 
         for command, criteria in (
             ({"device": "LIGHT", "id": LIGHT_ID, "action": "ON", "data": {}},
@@ -422,10 +445,17 @@ def run_invariant_check(obs, args, book):
 
 def sim_battery(stack, args):
     book = Checkbook()
+    # Subscribe to smarthome/logs BEFORE spawning the device: the ONLINE
+    # announcement is non-retained (contract v2.0.0), so a subscriber that
+    # joins after the device published it would miss the log and silently
+    # degrade this assertion to a command round-trip. The runner owns the
+    # device in sim mode, so it can strictly require the live announcement.
+    obs = Observer(stack, args, [LOG_TOPIC])
     device = spawn_device(args)
     replay_dir = None
     try:
-        book, core_obs = run_battery_core(stack, args, book, device=device)
+        book, core_obs = run_battery_core(stack, args, book, device=device,
+                                          observer=obs, strict_online=True)
         run_invariant_check(core_obs, args, book)
 
         with ExitStack() as stack2:
