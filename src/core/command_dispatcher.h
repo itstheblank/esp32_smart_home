@@ -1,6 +1,7 @@
 #ifndef COMMAND_DISPATCHER_H
 #define COMMAND_DISPATCHER_H
 
+#include "command_parser.h"
 #include "devices/actuators/light.h"
 #include "devices/actuators/door.h"
 
@@ -31,6 +32,10 @@ public:
 
 private:
   CommandDispatcher() = default;
+
+  // Serial + LogService reporting for a rejected command (exact runtime
+  // logging semantics; validation itself lives in core/command_parser.h)
+  void logParseFailure(CommandParseStatus status, const ParsedCommand &cmd);
 
   Light *light = nullptr;
   Door *door = nullptr;

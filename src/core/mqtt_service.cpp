@@ -40,8 +40,11 @@ static void connectOnce(PubSubClient &client, const char *clientId, const char *
 static void dispatchMessage(const char *const *commandTopics, CommandHandler *commandHandlers,
                             int commandCount, char *topic, byte *payload, unsigned int length)
 {
-  static char buffer[PAYLOAD_BUFFER_SIZE];
-  unsigned int n = length < PAYLOAD_BUFFER_SIZE - 1 ? length : PAYLOAD_BUFFER_SIZE - 1;
+  // Buffer is PAYLOAD_BUFFER_SIZE + 1 so an exact PAYLOAD_BUFFER_SIZE-byte
+  // JSON payload (the command limit, see COMMAND_MAX_PAYLOAD_BYTES in
+  // core/command_parser.h) is copied in full instead of truncated to 191 bytes.
+  static char buffer[PAYLOAD_BUFFER_SIZE + 1];
+  unsigned int n = length < PAYLOAD_BUFFER_SIZE ? length : PAYLOAD_BUFFER_SIZE;
   memcpy(buffer, payload, n);
   buffer[n] = '\0';
 

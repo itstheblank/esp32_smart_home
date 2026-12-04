@@ -1,9 +1,9 @@
 #include "command_dispatcher.h"
+#include "command_parser.h"
 #include "mqtt_service.h"
 #include "log_service.h"
 #include "config.h"
 #include <Arduino.h>
-#include <ArduinoJson.h>
 
 void CommandDispatcher::begin(Light *l, Door *d)
 {
@@ -17,72 +17,86 @@ void CommandDispatcher::begin(Light *l, Door *d)
 
 void CommandDispatcher::dispatch(const char *payload, unsigned int length)
 {
-  JsonDocument doc;
-  DeserializationError err = deserializeJson(doc, payload, length);
-  if (err)
+  ParsedCommand cmd;
+  CommandParseStatus status = parse_command(payload, length, &cmd);
+  if (status != CommandParseStatus::OK)
   {
-    Serial.printf("=> ERROR: Command JSON parse failed: %s\n", err.c_str());
-    LogService::instance().logAction("UNKNOWN", 0, "INVALID_JSON", false);
+    logParseFailure(status, cmd);
     return;
   }
 
-  const char *device = doc["device"];
-  const char *action = doc["action"];
-
-  if (!doc["id"].is<int>() || doc["id"].as<long>() < 0 || doc["id"].as<long>() > 255)
+  if (cmd.deviceType == DeviceType::LIGHT && light && cmd.id == light->getId())
   {
-    Serial.println("=> ERROR: Command invalid or missing 'id'");
-    uint8_t logId = 0;
-    LogService::instance().logAction(device ? device : "UNKNOWN", logId, action ? action : "INVALID_FIELD", false);
-    return;
-  }
-  uint8_t id = static_cast<uint8_t>(doc["id"].as<long>());
-
-  if (!doc["data"].isNull() && !doc["data"].is<JsonObjectConst>())
-  {
-    Serial.println("=> ERROR: Command 'data' must be a JSON object");
-    LogService::instance().logAction(device ? device : "UNKNOWN", id, action ? action : "INVALID_FIELD", false);
-    return;
-  }
-
-  if (!device || !action)
-  {
-    Serial.println("=> ERROR: Command missing 'device' or 'action'");
-    LogService::instance().logAction(device ? device : "UNKNOWN", id, action ? action : "MISSING_FIELD", false);
-    return;
-  }
-
-  if (strcmp(device, "LIGHT") == 0 && light && id == light->getId())
-  {
-    LightAction lightAction;
-    if (!light_action_from_string(action, &lightAction))
+    if (light->executeAction(cmd.lightAction) && lightCommandCb != nullptr) // Device logs itself on execution
     {
-      Serial.printf("=> ERROR: Invalid light action '%s'\n", action);
-      LogService::instance().logAction("LIGHT", id, action, false);
-      return;
-    }
-    if (light->executeAction(lightAction) && lightCommandCb != nullptr) // Device logs itself on execution
-    {
-      lightCommandCb(lightAction);
+      lightCommandCb(cmd.lightAction);
     }
   }
-  else if (strcmp(device, "DOOR") == 0 && door && id == door->getId())
+  else if (cmd.deviceType == DeviceType::DOOR && door && cmd.id == door->getId())
   {
-    DoorAction doorAction;
-    if (!door_action_from_string(action, &doorAction))
+    if (door->executeAction(cmd.doorAction) && doorCommandCb != nullptr) // Device logs itself on execution
     {
-      Serial.printf("=> ERROR: Invalid door action '%s'\n", action);
-      LogService::instance().logAction("DOOR", id, action, false);
-      return;
-    }
-    if (door->executeAction(doorAction) && doorCommandCb != nullptr) // Device logs itself on execution
-    {
-      doorCommandCb(doorAction);
+      doorCommandCb(cmd.doorAction);
     }
   }
   else
   {
-    Serial.printf("=> ERROR: Unknown device '%s' or id %u\n", device, id);
-    LogService::instance().logAction(device, id, action, false);
+    Serial.printf("=> ERROR: Unknown device '%s' or id %u\n", cmd.device, cmd.id);
+    LogService::instance().logAction(cmd.device, cmd.id, cmd.action, false);
+  }
+}
+
+// Mirrors the original dispatch() failure logging byte-for-byte; all JSON and
+// field validation itself lives in core/command_parser.h.
+void CommandDispatcher::logParseFailure(CommandParseStatus status, const ParsedCommand &cmd)
+{
+  switch (status)
+  {
+  case CommandParseStatus::ERR_JSON:
+    Serial.printf("=> ERROR: Command JSON parse failed: %s\n", cmd.err.c_str());
+    LogService::instance().logAction("UNKNOWN", 0, "INVALID_JSON", false);
+    break;
+
+  case CommandParseStatus::ERR_PAYLOAD_BOUNDS:
+    Serial.printf("=> ERROR: Command payload rejected (%u bytes, limit %u)\n",
+                  cmd.payloadLength, (unsigned int)COMMAND_MAX_PAYLOAD_BYTES);
+    LogService::instance().logAction("UNKNOWN", 0, "INVALID_JSON", false);
+    break;
+
+  case CommandParseStatus::ERR_INVALID_ID:
+    Serial.println("=> ERROR: Command invalid or missing 'id'");
+    LogService::instance().logAction(cmd.device ? cmd.device : "UNKNOWN", 0,
+                                     cmd.action ? cmd.action : "INVALID_FIELD", false);
+    break;
+
+  case CommandParseStatus::ERR_INVALID_DATA:
+    Serial.println("=> ERROR: Command 'data' must be a JSON object");
+    LogService::instance().logAction(cmd.device ? cmd.device : "UNKNOWN", cmd.id,
+                                     cmd.action ? cmd.action : "INVALID_FIELD", false);
+    break;
+
+  case CommandParseStatus::ERR_MISSING_FIELD:
+    Serial.println("=> ERROR: Command missing 'device' or 'action'");
+    LogService::instance().logAction(cmd.device ? cmd.device : "UNKNOWN", cmd.id,
+                                     cmd.action ? cmd.action : "MISSING_FIELD", false);
+    break;
+
+  case CommandParseStatus::ERR_UNKNOWN_DEVICE:
+    Serial.printf("=> ERROR: Unknown device '%s' or id %u\n", cmd.device, cmd.id);
+    LogService::instance().logAction(cmd.device, cmd.id, cmd.action, false);
+    break;
+
+  case CommandParseStatus::ERR_INVALID_ACTION:
+    if (cmd.deviceType == DeviceType::LIGHT)
+      Serial.printf("=> ERROR: Invalid light action '%s'\n", cmd.action);
+    else
+      Serial.printf("=> ERROR: Invalid door action '%s'\n", cmd.action);
+    LogService::instance().logAction(cmd.deviceType == DeviceType::LIGHT ? "LIGHT" : "DOOR",
+                                     cmd.id, cmd.action, false);
+    break;
+
+  case CommandParseStatus::OK:
+  default:
+    break;
   }
 }

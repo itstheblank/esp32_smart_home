@@ -34,8 +34,9 @@ bool LogService::logAction(const char *device, uint8_t id, const char *action, b
 bool LogService::logRfid(uint8_t id, const uint8_t *tagId, uint8_t tagLen, bool success)
 {
   char hex[17] = {0};
-  uint8_t len = tagLen < 8 ? tagLen : 8;
-  if (tagId != nullptr && len > 0)
+  // A null tagId must never pair a non-zero tagLen with an empty hex string.
+  uint8_t len = (tagId != nullptr && tagLen > 0) ? (tagLen < 8 ? tagLen : 8) : 0;
+  if (len > 0)
     rfid_format_uid_hex(tagId, len, hex, sizeof(hex));
 
   char dataJson[96];
