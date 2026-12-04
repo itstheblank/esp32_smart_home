@@ -1,4 +1,59 @@
+import json
 import os
+from typing import Any, Dict, Tuple
+
+COMMAND_ACTIONS = {
+    "LIGHT": {"ON", "OFF"},
+    "DOOR": {"OPEN", "CLOSE"},
+}
+MAX_COMMAND_PAYLOAD_BYTES = 192
+
+
+def validate_command_payload(
+    device: Any, device_id: Any, action: Any, data: Any
+) -> Tuple[str, int, str, Dict[str, Any], str]:
+    """Validate and compactly serialize an MQTT command payload.
+
+    Returns (device, device_id, action, data, serialized_json).
+    Raises ValueError if any field violates the MQTT command contract.
+    """
+    if not isinstance(device, str):
+        raise ValueError("Invalid 'device': must be a string (LIGHT or DOOR)")
+    norm_device = device.strip().upper()
+    if norm_device not in COMMAND_ACTIONS:
+        raise ValueError(
+            f"Unsupported device '{device}'. Allowed: {', '.join(sorted(COMMAND_ACTIONS))}"
+        )
+
+    if not isinstance(device_id, int) or isinstance(device_id, bool):
+        raise ValueError("Invalid 'id': must be an integer in [0, 255]")
+    if device_id < 0 or device_id > 255:
+        raise ValueError("Invalid 'id': must be in range 0..255")
+
+    if not isinstance(action, str):
+        raise ValueError("Invalid 'action': must be a string")
+    norm_action = action.strip().upper()
+    allowed_actions = COMMAND_ACTIONS[norm_device]
+    if norm_action not in allowed_actions:
+        raise ValueError(
+            f"Invalid action '{action}' for {norm_device}. Allowed: {', '.join(sorted(allowed_actions))}"
+        )
+
+    if not isinstance(data, dict):
+        raise ValueError("Invalid 'data': must be a JSON object")
+
+    payload = {
+        "device": norm_device,
+        "id": device_id,
+        "action": norm_action,
+        "data": data,
+    }
+    serialized = json.dumps(payload, separators=(",", ":"))
+    if len(serialized.encode("utf-8")) > MAX_COMMAND_PAYLOAD_BYTES:
+        raise ValueError(f"Command payload exceeds {MAX_COMMAND_PAYLOAD_BYTES} bytes")
+
+    return norm_device, device_id, norm_action, data, serialized
+
 
 class Config:
     """Server and MQTT Configuration Settings"""

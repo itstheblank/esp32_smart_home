@@ -22,17 +22,20 @@ class LogStore:
             if len(self._history) > self.max_history:
                 self._history.pop(0)
 
-        # Notify active SSE subscribers
+        # Notify active SSE subscribers (drop oldest queued item on overflow)
         with self._subs_lock:
-            stale = []
             for q in self._subscribers:
                 try:
                     q.put_nowait(entry)
                 except queue.Full:
-                    stale.append(q)
-            for s in stale:
-                if s in self._subscribers:
-                    self._subscribers.remove(s)
+                    try:
+                        q.get_nowait()
+                    except queue.Empty:
+                        pass
+                    try:
+                        q.put_nowait(entry)
+                    except queue.Full:
+                        pass
 
         # Notify internal listeners (e.g. RuleEngine)
         with self._listeners_lock:

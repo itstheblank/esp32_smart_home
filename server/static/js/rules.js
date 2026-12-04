@@ -102,16 +102,13 @@ function addActionRow(action) {
     <select class="cmd-device">
       <option value="LIGHT">LIGHT</option>
       <option value="DOOR">DOOR</option>
-      <option value="MOTION_SENSOR">MOTION_SENSOR</option>
-      <option value="RFID_READER">RFID_READER</option>
-      <option value="SYSTEM">SYSTEM</option>
     </select>
-    <input type="number" class="cmd-id" value="1" min="0" title="Device ID">
+    <input type="number" class="cmd-id" value="1" min="0" max="255" title="Device ID">
     <input type="text" class="cmd-action" placeholder="e.g. ON" title="Action">
     <input type="text" class="cmd-data" value="{}" title='Data (JSON)'>
     <input type="number" class="cmd-duration" placeholder="sec" min="0" step="0.5" title="Auto-revert after N seconds (empty = stays on)">
     <input type="text" class="cmd-off" placeholder="off cmd (OFF/CLOSE)" title="Revert command sent after the duration">`;
-  cmdSpan.querySelector(".cmd-device").value = action?.device ?? "LIGHT";
+  cmdSpan.querySelector(".cmd-device").value = (action?.device === "DOOR" || action?.device === "LIGHT") ? action.device : "LIGHT";
   if (action?.id !== undefined && action?.id !== null) cmdSpan.querySelector(".cmd-id").value = action.id;
   cmdSpan.querySelector(".cmd-action").value = action?.action ?? "";
   cmdSpan.querySelector(".cmd-data").value = JSON.stringify(action?.data ?? {});
@@ -127,8 +124,11 @@ function addActionRow(action) {
   // webhook fields
   const hookSpan = document.createElement("span");
   hookSpan.className = "action-fields action-fields-webhook";
-  hookSpan.innerHTML = `<input type="text" class="hook-url flex-grow" placeholder="https://example.com/hook">`;
+  hookSpan.innerHTML = `
+    <input type="text" class="hook-url flex-grow" placeholder="https://example.com/hook">
+    <input type="text" class="hook-payload" value="{}" placeholder='Payload JSON e.g. {"source":"smarthome"}' title="Webhook Payload (JSON)">`;
   hookSpan.querySelector(".hook-url").value = action?.url ?? "";
+  hookSpan.querySelector(".hook-payload").value = JSON.stringify(action?.payload ?? {});
 
   const del = document.createElement("button");
   del.className = "btn btn-small btn-danger";
@@ -157,13 +157,20 @@ function syncActionFields(row) {
 // ---------------------------------------------------------------------------
 function collectRule() {
   const matchIdRaw = document.getElementById("matchId").value.trim();
+  let matchId = null;
+  if (matchIdRaw !== "") {
+    if (!/^\d+$/.test(matchIdRaw)) {
+      throw new Error("Match Device ID must be a non-negative integer");
+    }
+    matchId = Number(matchIdRaw);
+  }
   return {
     name: document.getElementById("ruleName").value.trim(),
     enabled: document.getElementById("ruleEnabled").checked,
     cooldownSec: parseFloat(document.getElementById("ruleCooldown").value) || 0,
     match: {
       device: document.getElementById("matchDevice").value,
-      id: matchIdRaw === "" ? null : parseInt(matchIdRaw, 10)
+      id: matchId
     },
     logic: document.getElementById("ruleLogic").value,
     conditions: [...document.querySelectorAll("#conditionsList .cond-row")].map(row => ({
@@ -174,13 +181,24 @@ function collectRule() {
     actions: [...document.querySelectorAll("#actionsList .action-row")].map(row => {
       const type = row.querySelector(".action-type").value;
       if (type === "command") {
+        const cmdIdRaw = row.querySelector(".cmd-id").value.trim();
+        if (!/^\d+$/.test(cmdIdRaw)) {
+          throw new Error("Command device ID must be an integer between 0 and 255");
+        }
+        const cmdId = Number(cmdIdRaw);
+        if (!Number.isInteger(cmdId) || cmdId < 0 || cmdId > 255) {
+          throw new Error("Command device ID must be between 0 and 255");
+        }
         let data = {};
         try { data = JSON.parse(row.querySelector(".cmd-data").value || "{}"); }
         catch (e) { throw new Error("Invalid JSON in command Data field"); }
+        if (typeof data !== "object" || data === null || Array.isArray(data)) {
+          throw new Error("Command Data must be a JSON object");
+        }
         return {
           type,
           device: row.querySelector(".cmd-device").value,
-          id: parseInt(row.querySelector(".cmd-id").value, 10) || 0,
+          id: cmdId,
           action: row.querySelector(".cmd-action").value.trim(),
           data,
           durationSec: parseFloat(row.querySelector(".cmd-duration").value) || 0,
@@ -190,7 +208,13 @@ function collectRule() {
       if (type === "notify") {
         return { type, message: row.querySelector(".notify-msg").value };
       }
-      return { type, url: row.querySelector(".hook-url").value.trim() };
+      let payload = {};
+      try { payload = JSON.parse(row.querySelector(".hook-payload").value || "{}"); }
+      catch (e) { throw new Error("Invalid JSON in webhook Payload field"); }
+      if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
+        throw new Error("Webhook Payload must be a JSON object");
+      }
+      return { type, url: row.querySelector(".hook-url").value.trim(), payload };
     })
   };
 }
@@ -208,7 +232,7 @@ function fillBuilder(rule) {
   (rule.actions ?? []).forEach(a => addActionRow(a));
   updateBuilderBadge();
   document.getElementById("testSample").value = JSON.stringify(
-    { device: "MOTION_SENSOR", id: 1, action: "MOTION", data: { temperature: 31.5 } }, null, 2
+    { device: "MOTION_SENSOR", id: 1, action: "MOTION_DETECTED", data: { temperature: 31.5 } }, null, 2
   );
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
@@ -255,13 +279,13 @@ async function saveRule() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
     });
-    const result = await res.json();
-    if (result.status === "ok") {
+    const result = await res.json().catch(() => ({}));
+    if (res.ok && result.status === "ok") {
       showToast(editingId ? "Rule updated" : "Rule created");
       resetBuilder();
       loadRules();
     } else {
-      showToast(`Error: ${result.message || "Failed"}`);
+      showToast(`Error: ${result.message || `HTTP ${res.status}`}`);
     }
   } catch (err) {
     showToast("Network Error: Could not reach web server");
@@ -270,20 +294,32 @@ async function saveRule() {
 
 async function toggleRule(id) {
   try {
-    await fetch(`/api/rules/${id}/toggle`, { method: "POST" });
-    loadRules();
+    const res = await fetch(`/api/rules/${encodeURIComponent(id)}/toggle`, { method: "POST" });
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok || result.status !== "ok") {
+      showToast(`Error: ${result.message || `HTTP ${res.status}`}`);
+    }
+    await loadRules();
   } catch (err) {
     showToast("Network Error: Could not reach web server");
   }
 }
 
-async function deleteRule(id, name) {
+async function deleteRule(id) {
+  const rule = rules.find(r => r.id === id);
+  const name = rule ? rule.name : id;
   if (!confirm(`Delete rule "${name}"?`)) return;
   try {
-    await fetch(`/api/rules/${id}`, { method: "DELETE" });
+    const res = await fetch(`/api/rules/${encodeURIComponent(id)}`, { method: "DELETE" });
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok || result.status !== "ok") {
+      showToast(`Error: ${result.message || `HTTP ${res.status}`}`);
+      await loadRules();
+      return;
+    }
     if (editingId === id) resetBuilder();
     showToast("Rule deleted");
-    loadRules();
+    await loadRules();
   } catch (err) {
     showToast("Network Error: Could not reach web server");
   }
@@ -317,9 +353,9 @@ async function testRule() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ rule: payload, sample })
     });
-    const result = await res.json();
-    if (result.status !== "ok") {
-      showToast(`Error: ${result.message || "Failed"}`);
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok || result.status !== "ok") {
+      showToast(`Error: ${result.message || `HTTP ${res.status}`}`);
       return;
     }
     const r = result.result;
@@ -380,19 +416,19 @@ function renderRules() {
     const then = (r.actions ?? []).map(a => esc(describeAction(a))).join("<br>");
 
     return `<tr>
-      <td><b>${esc(r.name)}</b><br><small style="color:#666;">cooldown ${r.cooldownSec ?? 0}s</small></td>
+      <td><b>${esc(r.name)}</b><br><small style="color:#666;">cooldown ${esc(r.cooldownSec ?? 0)}s</small></td>
       <td>${whenParts.join("<br>")}</td>
       <td>${then}</td>
-      <td>${r.triggerCount ?? 0}</td>
+      <td>${esc(r.triggerCount ?? 0)}</td>
       <td>
         <label class="switch-label">
-          <input type="checkbox" ${r.enabled ? "checked" : ""} onchange="toggleRule('${r.id}')">
+          <input type="checkbox" class="rule-toggle" data-rule-id="${esc(r.id)}" ${r.enabled ? "checked" : ""}>
           ${r.enabled ? "on" : "off"}
         </label>
       </td>
       <td class="row-actions">
-        <button class="btn btn-small" onclick="editRule('${r.id}')">Edit</button>
-        <button class="btn btn-small btn-danger" onclick="deleteRule('${r.id}', '${esc(r.name)}')">Delete</button>
+        <button class="btn btn-small rule-edit-btn" data-rule-id="${esc(r.id)}">Edit</button>
+        <button class="btn btn-small btn-danger rule-delete-btn" data-rule-id="${esc(r.id)}">Delete</button>
       </td>
     </tr>`;
   }).join("");
@@ -431,7 +467,13 @@ function renderEvents() {
 async function loadRules() {
   try {
     const res = await fetch("/api/rules");
-    rules = await res.json();
+    if (!res.ok) {
+      showToast(`Error loading rules (HTTP ${res.status})`);
+      return;
+    }
+    const data = await res.json();
+    if (!Array.isArray(data)) return;
+    rules = data;
     renderRules();
   } catch (e) { /* server unreachable */ }
 }
@@ -439,12 +481,33 @@ async function loadRules() {
 async function loadEvents() {
   try {
     const res = await fetch("/api/rules/events");
-    events = await res.json();
+    if (!res.ok) {
+      showToast(`Error loading events (HTTP ${res.status})`);
+      return;
+    }
+    const data = await res.json();
+    if (!Array.isArray(data)) return;
+    events = data;
     renderEvents();
   } catch (e) { /* server unreachable */ }
 }
 
 window.onload = () => {
+  const rulesBody = document.getElementById("rulesBody");
+  rulesBody.addEventListener("change", (ev) => {
+    const toggle = ev.target.closest(".rule-toggle");
+    if (toggle) toggleRule(toggle.dataset.ruleId);
+  });
+  rulesBody.addEventListener("click", (ev) => {
+    const editBtn = ev.target.closest(".rule-edit-btn");
+    if (editBtn) {
+      editRule(editBtn.dataset.ruleId);
+      return;
+    }
+    const delBtn = ev.target.closest(".rule-delete-btn");
+    if (delBtn) deleteRule(delBtn.dataset.ruleId);
+  });
+
   resetBuilder();
   addConditionRow();
   addActionRow();

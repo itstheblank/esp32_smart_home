@@ -16,7 +16,7 @@ except ImportError:
     HAS_RICH = False
 
 from .log_store import LogStore
-from config import Config
+from config import Config, COMMAND_ACTIONS, MAX_COMMAND_PAYLOAD_BYTES, validate_command_payload
 
 class MqttService:
     """Manages MQTT connections, subscriptions, and command dispatch."""
@@ -50,17 +50,12 @@ class MqttService:
         self.client.disconnect()
 
     def send_command(self, device: str, device_id: int, action: str, data: Optional[Dict[str, Any]] = None) -> bool:
-        """Publishes a JSON command to smarthome/cmd (retain=False, qos=0)."""
+        """Publishes a validated compact JSON command to smarthome/cmd (retain=False, qos=0)."""
+        data_obj = {} if data is None else data
+        _, _, _, _, json_str = validate_command_payload(device, device_id, action, data_obj)
         if not self.connected:
             return False
 
-        payload = {
-            "device": device,
-            "id": int(device_id),
-            "action": action,
-            "data": data or {}
-        }
-        json_str = json.dumps(payload)
         info = self.client.publish(Config.TOPIC_CMD, json_str, qos=0, retain=False)
         return info.rc == mqtt.MQTT_ERR_SUCCESS
 

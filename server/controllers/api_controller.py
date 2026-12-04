@@ -2,13 +2,19 @@ import json
 import os
 import queue
 import re
+import urllib.parse
 from http.server import BaseHTTPRequestHandler
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-if False:
+from config import validate_command_payload
+
+if TYPE_CHECKING:
     from services.log_store import LogStore
     from services.mqtt_service import MqttService
     from services.rule_engine import RuleEngine
+
+MAX_REQUEST_BODY_BYTES = 65536
+
 
 class ApiController(BaseHTTPRequestHandler):
     """HTTP Request Handler routing requests to templates, static files, and APIs."""
@@ -24,60 +30,111 @@ class ApiController(BaseHTTPRequestHandler):
         return
 
     def do_HEAD(self):
-        self.do_GET()
+        self._handle_get(send_body=False)
 
     def do_GET(self):
+        self._handle_get(send_body=True)
+
+    def _handle_get(self, send_body: bool = True):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        query = urllib.parse.parse_qs(parsed.query)
+
         # 1. Main Dashboard
-        if self.path in ("/", "/index.html"):
+        if path in ("/", "/index.html"):
             template_path = os.path.join(self.base_dir, "templates", "index.html")
-            self._serve_file(template_path, "text/html; charset=utf-8")
+            self._serve_file(template_path, "text/html; charset=utf-8", send_body=send_body)
 
         # 2. Rules Engine Page
-        elif self.path in ("/rules", "/rules.html"):
+        elif path in ("/rules", "/rules.html"):
             template_path = os.path.join(self.base_dir, "templates", "rules.html")
-            self._serve_file(template_path, "text/html; charset=utf-8")
+            self._serve_file(template_path, "text/html; charset=utf-8", send_body=send_body)
 
         # 3. Static Assets (CSS, JS)
-        elif self.path.startswith("/static/"):
-            rel_path = self.path.removeprefix("/static/")
-            file_path = os.path.join(self.base_dir, "static", rel_path)
+        elif path.startswith("/static/"):
+            static_dir = os.path.realpath(os.path.join(self.base_dir, "static"))
+            rel_path = urllib.parse.unquote(path.removeprefix("/static/"))
+            if "\x00" in rel_path or rel_path.startswith(("/", "\\")):
+                self._send_json(403, {"error": "Forbidden"}, send_body=send_body)
+                return
+
+            file_path = os.path.realpath(os.path.join(static_dir, rel_path))
+            try:
+                inside = os.path.commonpath([static_dir, file_path]) == static_dir
+            except ValueError:
+                inside = False
+
+            if not inside or file_path == static_dir:
+                self._send_json(403, {"error": "Forbidden"}, send_body=send_body)
+                return
+            if not os.path.isfile(file_path):
+                self._send_json(404, {"error": "File not found"}, send_body=send_body)
+                return
+
             content_type = "text/plain"
             if file_path.endswith(".css"):
                 content_type = "text/css"
             elif file_path.endswith(".js"):
                 content_type = "application/javascript"
-            self._serve_file(file_path, content_type)
+            self._serve_file(file_path, content_type, send_body=send_body)
 
         # 4. API: Broker Info
-        elif self.path == "/api/info":
+        elif path == "/api/info":
             info = {
                 "broker": self.mqtt_service.broker_host,
                 "port": self.mqtt_service.broker_port,
                 "connected": self.mqtt_service.connected
             }
-            self._send_json(200, info)
+            self._send_json(200, info, send_body=send_body)
 
         # 5. API: Logs History
-        elif self.path.startswith("/api/logs"):
-            logs = self.log_store.get_logs()
-            self._send_json(200, logs)
+        elif path == "/api/logs":
+            device_raw = query.get("device", [None])[0]
+            device = device_raw.strip() if device_raw is not None else None
+            if device == "":
+                device = None
+
+            limit = None
+            limit_raw = query.get("limit", [None])[0]
+            if limit_raw is not None and limit_raw != "":
+                try:
+                    limit = int(limit_raw)
+                except ValueError:
+                    self._send_json(
+                        400,
+                        {"status": "error", "message": "Invalid 'limit' parameter: must be a positive integer"},
+                        send_body=send_body,
+                    )
+                    return
+                if limit <= 0:
+                    self._send_json(
+                        400,
+                        {"status": "error", "message": "Invalid 'limit' parameter: must be a positive integer"},
+                        send_body=send_body,
+                    )
+                    return
+
+            logs = self.log_store.get_logs(device=device, limit=limit)
+            self._send_json(200, logs, send_body=send_body)
 
         # 6. API: Rules (list)
-        elif self.path == "/api/rules":
-            self._send_json(200, self.rule_engine.list_rules())
+        elif path == "/api/rules":
+            self._send_json(200, self.rule_engine.list_rules(), send_body=send_body)
 
         # 7. API: Rule Trigger Events
-        elif self.path == "/api/rules/events":
-            self._send_json(200, self.rule_engine.list_events())
+        elif path == "/api/rules/events":
+            self._send_json(200, self.rule_engine.list_events(), send_body=send_body)
 
         # 8. API: Server-Sent Events (SSE) Stream
-        elif self.path == "/api/stream":
+        elif path == "/api/stream":
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Connection", "keep-alive")
             self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
+            if not send_body:
+                return
 
             q = self.log_store.subscribe()
             try:
@@ -97,33 +154,40 @@ class ApiController(BaseHTTPRequestHandler):
                 self.log_store.unsubscribe(q)
 
         else:
-            self._send_json(404, {"error": "Not Found"})
+            self._send_json(404, {"error": "Not Found"}, send_body=send_body)
 
     def do_POST(self):
+        path = urllib.parse.urlparse(self.path).path
+
         # 1. API: Command Dispatch
-        if self.path == "/api/cmd":
+        if path == "/api/cmd":
             try:
                 req = self._read_json()
-                device = req.get("device", "LIGHT")
-                device_id = int(req.get("id", 1))
-                action = req.get("action", "ON")
-                data = req.get("data", {})
+                data = req["data"] if "data" in req else {}
+                device, device_id, action, data, _ = validate_command_payload(
+                    req.get("device"),
+                    req.get("id"),
+                    req.get("action"),
+                    data,
+                )
 
                 ok = self.mqtt_service.send_command(device, device_id, action, data)
                 if ok:
                     self._send_json(200, {"status": "ok"})
                 else:
                     self._send_json(503, {"status": "failed", "message": "MQTT broker not connected"})
-            except Exception as e:
+            except ValueError as e:
                 self._send_json(400, {"status": "error", "message": str(e)})
+            except Exception as e:
+                self._send_json(500, {"status": "error", "message": str(e)})
 
         # 2. API: Clear Logs
-        elif self.path == "/api/clear":
+        elif path == "/api/clear":
             self.log_store.clear()
             self._send_json(200, {"status": "ok"})
 
         # 3. API: Create Rule
-        elif self.path == "/api/rules":
+        elif path == "/api/rules":
             try:
                 rule = self.rule_engine.create_rule(self._read_json())
                 self._send_json(201, {"status": "ok", "rule": rule})
@@ -133,20 +197,27 @@ class ApiController(BaseHTTPRequestHandler):
                 self._send_json(500, {"status": "error", "message": str(e)})
 
         # 4. API: Toggle Rule Enabled
-        elif re.match(r"^/api/rules/[A-Za-z0-9_-]+/toggle$", self.path):
-            rule_id = self.path.split("/")[3]
+        elif re.match(r"^/api/rules/[A-Za-z0-9_-]+/toggle$", path):
+            rule_id = path.split("/")[3]
             current = next((r for r in self.rule_engine.list_rules() if r["id"] == rule_id), None)
             if not current:
                 self._send_json(404, {"status": "error", "message": "Rule not found"})
                 return
             rule = self.rule_engine.set_enabled(rule_id, not current.get("enabled", False))
+            if not rule:
+                self._send_json(404, {"status": "error", "message": "Rule not found"})
+                return
             self._send_json(200, {"status": "ok", "rule": rule})
 
         # 5. API: Dry-Run Rule Against Sample Log
-        elif self.path == "/api/rules/test":
+        elif path == "/api/rules/test":
             try:
                 req = self._read_json()
-                result = self.rule_engine.test_rule(req.get("rule") or {}, req.get("sample") or {})
+                rule_spec = req.get("rule") if "rule" in req else {}
+                sample = req.get("sample") if "sample" in req else {}
+                if not isinstance(rule_spec, dict) or not isinstance(sample, dict):
+                    raise ValueError("'rule' and 'sample' must be JSON objects")
+                result = self.rule_engine.test_rule(rule_spec, sample)
                 self._send_json(200, {"status": "ok", "result": result})
             except ValueError as e:
                 self._send_json(400, {"status": "error", "message": str(e)})
@@ -157,8 +228,10 @@ class ApiController(BaseHTTPRequestHandler):
             self._send_json(404, {"error": "Not Found"})
 
     def do_PUT(self):
+        path = urllib.parse.urlparse(self.path).path
+
         # API: Update Rule
-        match = re.match(r"^/api/rules/([A-Za-z0-9_-]+)$", self.path)
+        match = re.match(r"^/api/rules/([A-Za-z0-9_-]+)$", path)
         if match:
             rule_id = match.group(1)
             try:
@@ -175,8 +248,10 @@ class ApiController(BaseHTTPRequestHandler):
             self._send_json(404, {"error": "Not Found"})
 
     def do_DELETE(self):
+        path = urllib.parse.urlparse(self.path).path
+
         # API: Delete Rule
-        match = re.match(r"^/api/rules/([A-Za-z0-9_-]+)$", self.path)
+        match = re.match(r"^/api/rules/([A-Za-z0-9_-]+)$", path)
         if match:
             rule_id = match.group(1)
             if self.rule_engine.delete_rule(rule_id):
@@ -186,14 +261,34 @@ class ApiController(BaseHTTPRequestHandler):
         else:
             self._send_json(404, {"error": "Not Found"})
 
-    def _read_json(self) -> dict:
-        content_len = int(self.headers.get("Content-Length", 0))
-        body = self.rfile.read(content_len).decode("utf-8")
-        return json.loads(body)
+    def _read_json(self, expect_dict: bool = True) -> dict:
+        raw_len = self.headers.get("Content-Length")
+        if raw_len is None:
+            raise ValueError("Missing Content-Length header")
+        try:
+            content_len = int(raw_len)
+        except (TypeError, ValueError):
+            raise ValueError("Invalid Content-Length header")
+        if content_len < 0 or content_len > MAX_REQUEST_BODY_BYTES:
+            raise ValueError(f"Content-Length must be between 0 and {MAX_REQUEST_BODY_BYTES} bytes")
+        if content_len == 0:
+            raise ValueError("Empty request body")
 
-    def _serve_file(self, file_path: str, content_type: str):
-        if not os.path.exists(file_path):
-            self._send_json(404, {"error": "File not found"})
+        raw_body = self.rfile.read(content_len)
+        try:
+            data = json.loads(raw_body.decode("utf-8"))
+        except UnicodeDecodeError:
+            raise ValueError("Request body must be valid UTF-8")
+        except json.JSONDecodeError as e:
+            raise ValueError(f"Invalid JSON body: {e.msg}")
+
+        if expect_dict and not isinstance(data, dict):
+            raise ValueError("JSON body must be an object")
+        return data
+
+    def _serve_file(self, file_path: str, content_type: str, send_body: bool = True):
+        if not os.path.isfile(file_path):
+            self._send_json(404, {"error": "File not found"}, send_body=send_body)
             return
         try:
             with open(file_path, "rb") as f:
@@ -202,14 +297,16 @@ class ApiController(BaseHTTPRequestHandler):
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(content)))
             self.end_headers()
-            self.wfile.write(content)
+            if send_body:
+                self.wfile.write(content)
         except Exception as e:
-            self._send_json(500, {"error": str(e)})
+            self._send_json(500, {"error": str(e)}, send_body=send_body)
 
-    def _send_json(self, status_code: int, data: dict):
+    def _send_json(self, status_code: int, data: Any, send_body: bool = True):
         body = json.dumps(data).encode("utf-8")
         self.send_response(status_code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        if send_body:
+            self.wfile.write(body)
