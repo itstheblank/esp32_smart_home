@@ -39,6 +39,7 @@ docs/archived/
 scratch/
 
 # Sensitive files, secrets and environment variables
+src/config.local.h
 .env
 .env.*
 *.env

@@ -27,8 +27,23 @@ void CommandDispatcher::dispatch(const char *payload, unsigned int length)
   }
 
   const char *device = doc["device"];
-  uint8_t id = doc["id"] | 0;
   const char *action = doc["action"];
+
+  if (!doc["id"].is<int>() || doc["id"].as<long>() < 0 || doc["id"].as<long>() > 255)
+  {
+    Serial.println("=> ERROR: Command invalid or missing 'id'");
+    uint8_t logId = 0;
+    LogService::instance().logAction(device ? device : "UNKNOWN", logId, action ? action : "INVALID_FIELD", false);
+    return;
+  }
+  uint8_t id = static_cast<uint8_t>(doc["id"].as<long>());
+
+  if (!doc["data"].isNull() && !doc["data"].is<JsonObjectConst>())
+  {
+    Serial.println("=> ERROR: Command 'data' must be a JSON object");
+    LogService::instance().logAction(device ? device : "UNKNOWN", id, action ? action : "INVALID_FIELD", false);
+    return;
+  }
 
   if (!device || !action)
   {

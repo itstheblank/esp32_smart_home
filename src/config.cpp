@@ -1,16 +1,32 @@
 #include "config.h"
 
+#if __has_include("config.local.h")
+#include "config.local.h"
+#endif
+
+#ifndef LOCAL_WIFI_SSID
+#define LOCAL_WIFI_SSID "YOUR_WIFI_SSID"
+#endif
+
+#ifndef LOCAL_WIFI_PASSWORD
+#define LOCAL_WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
+#endif
+
+#ifndef LOCAL_MQTT_BROKER
+#define LOCAL_MQTT_BROKER "192.168.137.1"
+#endif
+
 // ==========================================
 // NETWORK (WiFi)
 // ==========================================
-// Set these locally before flashing. Do not commit real credentials.
-const char *WIFI_SSID = "Trk95";
-const char *WIFI_PASSWORD = "12345678";
+// Override locally in src/config.local.h (gitignored; see src/config.local.h.example).
+const char *WIFI_SSID = LOCAL_WIFI_SSID;
+const char *WIFI_PASSWORD = LOCAL_WIFI_PASSWORD;
 
 // ==========================================
 // MQTT BROKER
 // ==========================================
-const char *MQTT_BROKER = "172.20.10.3"; // IP of the computer running local MQTT Broker (WiFi Trk95 hotspot)
+const char *MQTT_BROKER = LOCAL_MQTT_BROKER;
 const int MQTT_PORT = 1883;
 const char *MQTT_CLIENT_ID = "ESP32_SmartHome_Core";
 

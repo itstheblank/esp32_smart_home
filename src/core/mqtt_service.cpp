@@ -4,8 +4,8 @@
 
 static const unsigned long RECONNECT_INTERVAL_MS = 5000;
 static const int MQTT_KEEP_ALIVE_S = 30;      // Clean session, Keep Alive 30s
-static const int MQTT_LWT_QOS = 0;            // LWT: QoS 0, Retain true, payload "OFFLINE"
-static const int PAYLOAD_BUFFER_SIZE = 160;
+static const int MQTT_LWT_QOS = 0;            // LWT: QoS 0, Retain false, JSON LWT_OFFLINE
+static const int PAYLOAD_BUFFER_SIZE = 192;
 
 static const char *LWT_OFFLINE = "{\"device\":\"SYSTEM\",\"id\":0,\"action\":\"OFFLINE\",\"success\":true,\"data\":{}}";
 static const char *LWT_ONLINE = "{\"device\":\"SYSTEM\",\"id\":0,\"action\":\"ONLINE\",\"success\":true,\"data\":{}}";
@@ -65,6 +65,7 @@ void MqttService::begin(const char *broker, int port, const char *id, const char
   client.setClient(wifiClient);
   client.setServer(broker, port);
   client.setKeepAlive(MQTT_KEEP_ALIVE_S);
+  client.setBufferSize(256);
   client.setCallback([this](char *topic, byte *payload, unsigned int length) {
     dispatchMessage(commandTopics, commandHandlers, commandCount, topic, payload, length);
   });

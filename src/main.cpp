@@ -61,6 +61,14 @@ static void apply_event(const DeviceEvent &event)
     execute_rule_action(actions[i]);
 }
 
+static void publishInitialStates()
+{
+  LogService::instance().logAction("LIGHT", light.getId(), light.isOn() ? "ON" : "OFF", true);
+  LogService::instance().logAction("DOOR", door.getId(), door.isDoorOpen() ? "OPEN" : "CLOSE", true);
+  LogService::instance().logAction("MOTION_SENSOR", motion.getId(),
+                                   motion.isDetected() ? "MOTION_DETECTED" : "MOTION_CLEAR", true);
+}
+
 void setup()
 {
   Serial.begin(115200);
@@ -88,18 +96,20 @@ void setup()
   {
     MqttService::instance().loop();
   }
-
-  // Publish initial states to smarthome/logs once connected
-  LogService::instance().logAction("LIGHT", light.getId(), "OFF", true);
-  LogService::instance().logAction("DOOR", door.getId(), "CLOSE", true);
-  LogService::instance().logAction("MOTION_SENSOR", motion.getId(),
-                                   motion.isDetected() ? "MOTION_DETECTED" : "MOTION_CLEAR", true);
 }
 
 void loop()
 {
   network_loop();
   MqttService::instance().loop();
+
+  static bool wasMqttConnected = false;
+  bool isMqttConnected = MqttService::instance().connected();
+  if (!wasMqttConnected && isMqttConnected)
+  {
+    publishInitialStates();
+  }
+  wasMqttConnected = isMqttConnected;
 
   // Motion sensor evaluation (device logs itself on state transition)
   MotionSensorEvent motionEvent = motion.loop();
