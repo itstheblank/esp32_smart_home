@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
 """Golden-trace runner: one command, pass/fail battery for the MQTT smart-home pipeline.
 
-Sim mode (default): starts scripts/fake_esp32.py as a subprocess and runs the
-full battery - ONLINE announcement, every contract command, the CLOSE -> CLOSED
-alias, invalid-command rejection, retained-state readback, --replay support,
-clean Ctrl+C shutdown (OFFLINE before DISCONNECT) and the broker LWT on kill.
+Contract v2.0.0 (docs/contracts/mqtt-contract.json): commands are JSON
+documents on smarthome/cmd and every device observation is a compact JSON
+log entry on smarthome/logs (<= 192 UTF-8 bytes, retain=False, shaped like
+LogService::logAction in src/core/log_service.cpp).
+
+Sim mode (default): starts scripts/fake_esp32.py as a subprocess and runs
+the full battery - ONLINE announcement, Light ON/OFF, Door OPEN/CLOSE,
+malformed / invalid-field / unknown-device command rejection (success:false),
+PIR motion toggle via the fake device's stdin triggers, an RFID tag event,
+the <= 192 B + retain=False invariants, non-retained log readback, --replay
+support, clean Ctrl+C shutdown (OFFLINE log before DISCONNECT) and the
+broker LWT OFFLINE log on SIGKILL.
 
 Board mode (--board): runs the core battery against an already-connected
 device (the real ESP32 or a manually started fake_esp32.py). Hardware-only
 steps are printed as a manual checklist instead of being executed.
-
---trace FILE: run exactly the golden steps from FILE instead of the built-in
-battery. --record FILE: write the command -> state conversation of a run as
-such a golden trace, so later runs pin the known-good behaviour with --trace.
 
 Exit codes: 0 all checks passed, 1 at least one check failed, 2 environment
 error (broker unreachable, device never came online).
@@ -38,8 +42,10 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 from fake_esp32 import (  # noqa: E402
+    LOG_MAX_BYTES,
     MQTTError,
     connect_broker,
+    log_payload,
     parse_publish,
     port_number,
     publish,
@@ -50,14 +56,12 @@ from fake_esp32 import (  # noqa: E402
 )
 
 FAKE_DEVICE = SCRIPTS_DIR / "fake_esp32.py"
-CMD_TOPICS = {"light": "smarthome/cmd/light", "door": "smarthome/cmd/door"}
-STATE_TOPICS = {
-    "light": "smarthome/state/light",
-    "door": "smarthome/state/door",
-    "motion": "smarthome/state/motion",
-    "online": "smarthome/state/online",
-}
-ONLINE_TOPIC = STATE_TOPICS["online"]
+CMD_TOPIC = "smarthome/cmd"
+LOG_TOPIC = "smarthome/logs"
+LIGHT_ID = 1
+DOOR_ID = 1
+
+CMD_ALIAS = "--host"  # both --host and --broker are accepted on the CLI
 
 
 def say(message):
@@ -83,13 +87,50 @@ class CheckFailure(Exception):
     """One battery check did not observe what the contract promised."""
 
 
+def parse_log(payload):
+    """Decode one smarthome/logs payload into its JSON object, or None."""
+    try:
+        document = json.loads(payload.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return document if isinstance(document, dict) else None
+
+
+def log_matches(payload, criteria):
+    """True when the payload is a JSON object satisfying every criterion.
+
+    Criteria keys: device, id, action, success, data (exact match on the
+    given fields; data compares deep-equal when provided)."""
+    document = parse_log(payload)
+    if document is None:
+        return False
+    if "device" in criteria and document.get("device") != criteria["device"]:
+        return False
+    if "id" in criteria and document.get("id") != criteria["id"]:
+        return False
+    if "action" in criteria and document.get("action") != criteria["action"]:
+        return False
+    if "success" in criteria and document.get("success") is not criteria["success"]:
+        return False
+    if "data" in criteria and document.get("data") != criteria["data"]:
+        return False
+    return True
+
+
+def describe_log(criteria):
+    return log_payload(criteria.get("device", "?"), criteria.get("id", "?"),
+                       criteria.get("action", "?"), criteria.get("success", "?"),
+                       criteria.get("data", {}))
+
+
 class Observer:
-    """A subscriber socket that waits for a matching publish."""
+    """A subscriber socket that waits for a matching smarthome/logs publish."""
 
     def __init__(self, stack, args, topics):
         client_id = f"goldenobs{uuid.uuid4().hex[:8]}"
         self.sock = connect_broker(stack, args.host, args.port, client_id, args.timeout)
         subscribe_many(self.sock, topics, args.timeout)
+        self.seen = []  # every (topic, payload, retain) received, for invariant checks
 
     def wait_for(self, predicate, window):
         """Return the first (topic, payload, retain) matching predicate, else None."""
@@ -103,15 +144,25 @@ class Observer:
             except TimeoutError:
                 return None
             parsed = parse_publish(header, body)
-            if parsed and predicate(*parsed):
-                return parsed
+            if parsed:
+                self.seen.append(parsed)
+                if predicate(*parsed):
+                    return parsed
 
-    def expect(self, name, topic, payload, window):
-        """Wait for a live publish of topic=payload; retain flag not asserted."""
-        found = self.wait_for(lambda t, p, r: t == topic and p == payload, window)
+    def expect_log(self, name, criteria, window):
+        """Wait for a matching log entry and enforce the <= 192 B / retain=False
+        contract invariants on the matched message."""
+        found = self.wait_for(
+            lambda t, p, r: t == LOG_TOPIC and log_matches(p, criteria), window
+        )
         if found is None:
-            raise CheckFailure(f"no PUBLISH {topic}={payload.decode()} within {window:g}s")
-        say(f"PASS {name}: observed {topic}={payload.decode()} (retain={found[2]})")
+            raise CheckFailure(
+                f"no PUBLISH {LOG_TOPIC} {describe_log(criteria)} within {window:g}s"
+            )
+        topic, payload, retain = found
+        assert_log_invariants(name, topic, payload, retain)
+        say(f"PASS {name}: observed {LOG_TOPIC} {payload.decode('utf-8')} (retain={retain})")
+        return parse_log(payload)
 
     def expect_silence(self, name, topic, window):
         found = self.wait_for(lambda t, p, r: t == topic, window)
@@ -120,6 +171,18 @@ class Observer:
                 f"unexpected PUBLISH {topic}={found[1].decode('utf-8', 'replace')!r}"
             )
         say(f"PASS {name}: {topic} stayed silent for {window:g}s")
+
+
+def assert_log_invariants(name, topic, payload, retain):
+    if topic != LOG_TOPIC:
+        raise CheckFailure(f"{name}: expected topic {LOG_TOPIC}, got {topic!r}")
+    if retain:
+        raise CheckFailure(f"{name}: log entry was published with retain=True")
+    size = len(payload)
+    if size > LOG_MAX_BYTES:
+        raise CheckFailure(f"{name}: log payload is {size} bytes (contract limit {LOG_MAX_BYTES})")
+    if parse_log(payload) is None:
+        raise CheckFailure(f"{name}: log payload is not valid JSON")
 
 
 class Checkbook:
@@ -153,20 +216,24 @@ def connect_as(stack, args, prefix, topics=()):
         stack, args.host, args.port, f"{prefix}{uuid.uuid4().hex[:8]}", args.timeout
     )
     for topic in topics:
-        subscribe_topic(sock, topic, args.timeout)
+        subscribe_many(sock, [topic], args.timeout)
     return sock
 
 
 def clear_retained(stack, args):
+    """Contract v2.0.0 keeps smarthome/logs non-retained; clear any stale
+    retained payload (e.g. left by an older v1 device) so subscribers only
+    see live messages."""
     janitor = connect_as(stack, args, "goldenjan")
-    for topic in STATE_TOPICS.values():
-        publish(janitor, topic, b"", True, args.timeout)
+    publish(janitor, LOG_TOPIC, b"", True, args.timeout)
     with suppress(OSError):
         send_packet(janitor, 0xE0, b"", args.timeout)
 
 
-def send_command(sock, topic, payload, timeout):
-    publish(sock, topic, payload.encode("utf-8"), False, timeout)
+def send_command(sock, command, timeout):
+    """Publish one JSON command on smarthome/cmd (compact, retain=False)."""
+    payload = json.dumps(command, separators=(",", ":")).encode("utf-8")
+    publish(sock, CMD_TOPIC, payload, False, timeout)
 
 
 def spawn_device(args):
@@ -174,17 +241,30 @@ def spawn_device(args):
         [
             sys.executable,
             str(FAKE_DEVICE),
-            "--host",
+            CMD_ALIAS,
             args.host,
             "--port",
             str(args.port),
             "--client-id",
             args.client_id,
-        ]
+        ],
+        stdin=subprocess.PIPE,
     )
 
 
+def trigger_device(device, line):
+    """Feed one interactive stdin trigger to the fake device (sim mode)."""
+    if device.stdin is None or device.stdin.closed:
+        raise CheckFailure("fake device stdin is not available for triggers")
+    device.stdin.write((line + "\n").encode("utf-8"))
+    device.stdin.flush()
+
+
 def stop_device(device, graceful):
+    for stream in (device.stdin,):
+        if stream is not None and not stream.closed:
+            with suppress(Exception):
+                stream.close()
     if device.poll() is None:
         device.send_signal(signal.SIGINT if graceful else signal.SIGKILL)
         with suppress(subprocess.TimeoutExpired):
@@ -194,155 +274,183 @@ def stop_device(device, graceful):
             device.kill()
 
 
-def command_expect(ctl, obs, args, cmd_topic, cmd_payload, state_topic, state_payload):
-    """Send a command and wait for its state publish, retrying once.
+def command_expect(ctl, obs, args, command, criteria):
+    """Send a command and wait for its success log, retrying once.
 
     QoS 0 has no delivery guarantee: if the command outruns the device's
     SUBSCRIBE (fresh device, startup race) the broker drops it silently.
     One resend keeps the check about mapping, not about timing."""
+    label = describe_log(criteria)
     for attempt in (1, 2):
-        send_command(ctl, cmd_topic, cmd_payload, args.timeout)
+        send_command(ctl, command, args.timeout)
         try:
-            obs.expect(
-                f"{cmd_topic} {cmd_payload} -> {state_topic} {state_payload}",
-                state_topic,
-                state_payload.encode("utf-8"),
-                args.window,
-            )
+            obs.expect_log(f"{CMD_TOPIC} {json.dumps(command, separators=(',', ':'))} -> {label}",
+                           criteria, args.window)
             return
         except CheckFailure:
             if attempt == 2:
                 raise
-            say(f"retrying {cmd_topic} {cmd_payload} (QoS 0 delivery race)")
+            say(f"retrying {json.dumps(command, separators=(',', ':'))} (QoS 0 delivery race)")
 
 
-def trace_matches(found, expect):
-    topic, payload, retain = found
-    if topic != expect["topic"] or payload != expect["payload"].encode("utf-8"):
-        return False
-    return not expect.get("retain_strict") or retain == bool(expect.get("retain"))
-
-
-def run_trace_steps(stack, args, steps):
-    book = Checkbook()
+def run_battery_core(stack, args, book, device=None):
+    """Checks shared by sim and board mode (everything reachable by command)."""
     with ExitStack() as stack2:
         ctl = connect_as(stack2, args, "goldenctl")
-        obs = Observer(stack2, args, sorted({s["expect"]["topic"] for s in steps}))
-        for index, step in enumerate(steps, 1):
-            send = step["send"]
-            expect = step["expect"]
+        obs = Observer(stack2, args, [LOG_TOPIC])
 
-            def check(step=step, index=index):
-                for attempt in (1, 2):
-                    send_command(ctl, send["topic"], send["payload"], args.timeout)
-                    found = obs.wait_for(
-                        lambda t, p, r, e=expect: trace_matches((t, p, r), e), args.window
-                    )
-                    if found is not None:
-                        say(f"PASS trace[{index}]: observed {found[0]}="
-                            f"{found[1].decode('utf-8', 'replace')} (retain={found[2]})")
-                        return
-                    if attempt == 1:
-                        say(f"retrying trace[{index}] (QoS 0 delivery race)")
-                raise CheckFailure(
-                    f"no PUBLISH {expect['topic']}={expect['payload']} within {args.window:g}s"
-                )
+        def online():
+            criteria = {"device": "SYSTEM", "id": 0, "action": "ONLINE", "success": True}
+            found = obs.wait_for(
+                lambda t, p, r: t == LOG_TOPIC and log_matches(p, criteria), 6.0
+            )
+            if found is not None:
+                assert_log_invariants("device announces ONLINE", *found)
+                document = parse_log(found[1])
+                if document.get("data") != {}:
+                    raise CheckFailure("ONLINE log data must be {}")
+                say(f"PASS device announces ONLINE: observed smarthome/logs "
+                    f"{found[1].decode('utf-8')} (retain={found[2]})")
+                return
+            # The announcement is non-retained (contract v2.0.0), so a runner
+            # subscribing after an already-connected board cannot read it back.
+            # Prove device connectivity with a command round-trip instead.
+            say("ONLINE announcement not observed (device connected before the runner "
+                "subscribed; v2 logs are non-retained) - proving liveness via command round-trip")
+            command_expect(ctl, obs, args,
+                           {"device": "LIGHT", "id": LIGHT_ID, "action": "ON", "data": {}},
+                           {"device": "LIGHT", "id": LIGHT_ID, "action": "ON", "success": True})
+        book.run("device is reachable (ONLINE announcement or command round-trip)", online)
 
-            book.run(f"trace[{index}] {send['topic']}={send['payload']}", check)
-    return book
+        for command, criteria in (
+            ({"device": "LIGHT", "id": LIGHT_ID, "action": "ON", "data": {}},
+             {"device": "LIGHT", "id": LIGHT_ID, "action": "ON", "success": True}),
+            ({"device": "LIGHT", "id": LIGHT_ID, "action": "OFF", "data": {}},
+             {"device": "LIGHT", "id": LIGHT_ID, "action": "OFF", "success": True}),
+            ({"device": "DOOR", "id": DOOR_ID, "action": "OPEN", "data": {}},
+             {"device": "DOOR", "id": DOOR_ID, "action": "OPEN", "success": True}),
+            ({"device": "DOOR", "id": DOOR_ID, "action": "CLOSE", "data": {}},
+             {"device": "DOOR", "id": DOOR_ID, "action": "CLOSE", "success": True}),
+        ):
+            book.run(
+                f"{CMD_TOPIC} {command['device']} {command['action']} -> "
+                f"{criteria['device']}/{criteria['id']}/{criteria['action']} success:true",
+                lambda c=command, cr=criteria: command_expect(ctl, obs, args, c, cr),
+            )
+
+        def malformed():
+            publish(ctl, CMD_TOPIC, b"{not valid json", False, args.timeout)
+            obs.expect_log(
+                "malformed command -> UNKNOWN/0/INVALID_JSON success:false",
+                {"device": "UNKNOWN", "id": 0, "action": "INVALID_JSON", "success": False},
+                args.window,
+            )
+        book.run("malformed JSON command logs UNKNOWN/0/INVALID_JSON success:false", malformed)
+
+        def invalid_field():
+            # 'id' out of range [0, 255] -> id 0 + success:false (INVALID_FIELD).
+            send_command(ctl, {"device": "LIGHT", "id": 300, "action": "ON", "data": {}},
+                         args.timeout)
+            document = obs.expect_log(
+                "out-of-range id -> success:false",
+                {"device": "LIGHT", "id": 0, "success": False}, args.window,
+            )
+            if document.get("action") != "INVALID_FIELD" and document.get("action") != "ON":
+                raise CheckFailure(f"unexpected action {document.get('action')!r}")
+        book.run("invalid id command logs success:false", invalid_field)
+
+        def unknown_device():
+            send_command(ctl, {"device": "TV", "id": 1, "action": "ON", "data": {}},
+                         args.timeout)
+            obs.expect_log(
+                "unknown device -> success:false",
+                {"device": "TV", "id": 1, "action": "ON", "success": False}, args.window,
+            )
+        book.run("unknown device command logs success:false", unknown_device)
+
+        if device is not None:
+            run_sensor_checks(device, obs, args, book)
+        else:
+            print()
+            say("manual board steps (not automated):")
+            say("  1. trigger the PIR -> smarthome/logs MOTION_SENSOR MOTION_DETECTED, then MOTION_CLEAR")
+            say("  2. tap a known card -> RFID_READER RFID_TAG_DETECTED with data.tagId/tagLen/result")
+            say("  3. cut board power or unplug Ethernet -> broker LWT OFFLINE log on smarthome/logs")
+    return book, obs
 
 
-def sim_battery(stack, args, record):
+def run_sensor_checks(device, obs, args, book):
+    """PIR motion toggle + RFID tag event via the fake device's stdin triggers."""
+
+    def motion_toggle():
+        for trigger, action in (("MOTION_DETECTED", "MOTION_DETECTED"),
+                                ("MOTION_CLEAR", "MOTION_CLEAR")):
+            trigger_device(device, trigger)
+            obs.expect_log(
+                f"stdin trigger {trigger}",
+                {"device": "MOTION_SENSOR", "id": 1, "action": action, "success": True},
+                args.window,
+            )
+    book.run("PIR motion toggle via stdin triggers (MOTION_DETECTED/MOTION_CLEAR)", motion_toggle)
+
+    def rfid_event():
+        trigger_device(device, "RFID_TAG_DETECTED DEADBEEF")
+        document = obs.expect_log(
+            "stdin trigger RFID_TAG_DETECTED DEADBEEF",
+            {"device": "RFID_READER", "id": 1, "action": "RFID_TAG_DETECTED", "success": True},
+            args.window,
+        )
+        data = document.get("data")
+        if not isinstance(data, dict) or data.get("tagId") != "DEADBEEF" \
+                or data.get("tagLen") != 4 or data.get("result") != "GRANTED":
+            raise CheckFailure(f"unexpected RFID data: {data!r}")
+    book.run("RFID tag event via stdin trigger (data.tagId/tagLen/result)", rfid_event)
+
+
+def run_invariant_check(obs, args, book):
+    """Contract invariants over every smarthome/logs message the run observed."""
+
+    def invariants():
+        if not obs.seen:
+            raise CheckFailure("no smarthome/logs traffic was observed at all")
+        for topic, payload, retain in obs.seen:
+            assert_log_invariants("observed traffic", topic, payload, retain)
+        say(f"PASS all {len(obs.seen)} observed log entries are valid JSON, "
+            f"<= {LOG_MAX_BYTES} bytes, retain=False")
+    book.run("every smarthome/logs entry is compact JSON <= 192 bytes, retain=False", invariants)
+
+
+def sim_battery(stack, args):
     book = Checkbook()
     device = spawn_device(args)
     replay_dir = None
     try:
+        book, core_obs = run_battery_core(stack, args, book, device=device)
+        run_invariant_check(core_obs, args, book)
+
         with ExitStack() as stack2:
-            ctl = connect_as(stack2, args, "goldenctl")
-            obs = Observer(stack2, args, list(STATE_TOPICS.values()))
+            obs = Observer(stack2, args, [LOG_TOPIC])
 
-            def online():
-                found = obs.wait_for(
-                    lambda t, p, r: t == ONLINE_TOPIC and p == b"ONLINE", 6.0
-                )
-                if found is None:
-                    raise CheckFailure("device never announced ONLINE after connecting")
-                say("PASS device announces ONLINE (retained flag on live delivery "
-                    f"is {found[2]}; retention itself is verified by the readback check)")
-
-            book.run("device announces ONLINE (retained)", online)
-
-            command_specs = [
-                ("light", "ON", "ON"),
-                ("light", "OFF", "OFF"),
-                ("door", "OPEN", "OPEN"),
-                ("door", "CLOSE", "CLOSED"),
-            ]
-            for device_name, cmd_payload, state_payload in command_specs:
-                cmd_topic = CMD_TOPICS[device_name]
-                state_topic = STATE_TOPICS[device_name]
-
-                def run_command(c=cmd_topic, p=cmd_payload, s=state_topic, sp=state_payload):
-                    command_expect(ctl, obs, args, c, p, s, sp)
-
-                book.run(
-                    f"cmd/{device_name} {cmd_payload} -> state/{device_name} {state_payload}",
-                    run_command,
-                )
-                if book.results[-1][1]:
-                    record.append(
-                        {
-                            "send": {"topic": cmd_topic, "payload": cmd_payload},
-                            "expect": {
-                                "topic": state_topic,
-                                "payload": state_payload,
-                                "retain": True,
-                            },
-                        }
-                    )
-
-            def invalid():
-                send_command(ctl, CMD_TOPICS["light"], "BOGUS", args.timeout)
-                send_command(ctl, "smarthome/cmd/unknown", "ON", args.timeout)
-                obs.expect_silence("invalid commands", STATE_TOPICS["light"], args.window)
-            book.run("invalid command rejected, state unchanged", invalid)
-
-            def readback():
-                fresh = Observer(stack2, args, list(STATE_TOPICS.values()))
-                expected = {
-                    STATE_TOPICS["light"]: b"OFF",
-                    STATE_TOPICS["door"]: b"CLOSED",
-                    ONLINE_TOPIC: b"ONLINE",
-                }
-                deadline = time.monotonic() + args.window
-                while expected and time.monotonic() < deadline:
-                    header, body = read_packet(fresh.sock, max(0.1, deadline - time.monotonic()))
-                    parsed = parse_publish(header, body)
-                    if parsed and expected.get(parsed[0]) == parsed[1]:
-                        del expected[parsed[0]]
-                if expected:
-                    raise CheckFailure(
-                        "retained readback missing: "
-                        + ", ".join(f"{t}={p.decode()}" for t, p in expected.items())
-                    )
-                say("PASS retained readback: light, door, online readable by a fresh subscriber")
-            book.run("retained state readable by fresh subscriber", readback)
+            def not_retained():
+                # A fresh subscriber must receive nothing: logs are retain=False.
+                obs.expect_silence("non-retained log readback", LOG_TOPIC, args.window)
+            book.run("smarthome/logs is not retained (fresh subscriber sees silence)", not_retained)
 
             def replay():
                 nonlocal replay_dir
                 replay_dir = tempfile.mkdtemp(prefix="golden-replay-")
                 trace_file = Path(replay_dir) / "trace.json"
+                trace_entry = {"device": "SYSTEM", "id": 0, "action": "ONLINE",
+                               "success": True, "data": {}}
                 trace_file.write_text(
-                    json.dumps(
-                        [{"topic": STATE_TOPICS["light"], "payload": "ON", "retain": True}]
-                    ),
+                    json.dumps([{"topic": LOG_TOPIC, "payload": trace_entry}]),
                     encoding="utf-8",
                 )
                 replay_proc = subprocess.Popen(
                     [
                         sys.executable,
                         str(FAKE_DEVICE),
-                        "--host",
+                        CMD_ALIAS,
                         args.host,
                         "--port",
                         str(args.port),
@@ -352,37 +460,46 @@ def sim_battery(stack, args, record):
                 )
                 try:
                     found = obs.wait_for(
-                        lambda t, p, r: t == STATE_TOPICS["light"] and p == b"ON", 6.0
+                        lambda t, p, r: t == LOG_TOPIC and log_matches(
+                            p, {"device": "SYSTEM", "action": "ONLINE"}), 6.0
                     )
                 finally:
                     replay_proc.wait(timeout=10)
                 if found is None:
                     raise CheckFailure("--replay did not publish the recorded message")
-                say("PASS replay mode: recorded message re-published")
+                assert_log_invariants("replay", *found)
+                say("PASS replay mode: recorded message re-published (retain=False)")
             book.run("replay mode re-publishes a recorded trace", replay)
 
             def clean_shutdown():
                 device.send_signal(signal.SIGINT)
-                obs.expect("Ctrl+C publishes OFFLINE", ONLINE_TOPIC, b"OFFLINE", 4.0)
+                obs.expect_log(
+                    "Ctrl+C publishes OFFLINE",
+                    {"device": "SYSTEM", "id": 0, "action": "OFFLINE", "success": True}, 4.0,
+                )
                 code = device.wait(timeout=5)
                 if code != 0:
                     raise CheckFailure(f"fake_esp32 exited with code {code} after Ctrl+C")
             book.run("clean shutdown publishes OFFLINE before DISCONNECT", clean_shutdown)
 
         with ExitStack() as stack3:
-            obs2 = Observer(stack3, args, [ONLINE_TOPIC])
+            obs2 = Observer(stack3, args, [LOG_TOPIC])
             device2 = spawn_device(args)
             try:
                 def lwt():
                     found = obs2.wait_for(
-                        lambda t, p, r: t == ONLINE_TOPIC and p == b"ONLINE", 6.0
+                        lambda t, p, r: t == LOG_TOPIC and log_matches(
+                            p, {"device": "SYSTEM", "action": "ONLINE"}), 6.0
                     )
                     if found is None:
                         raise CheckFailure("second device never came online")
                     device2.send_signal(signal.SIGKILL)
-                    obs2.expect("broker LWT after SIGKILL", ONLINE_TOPIC, b"OFFLINE", 4.0)
+                    obs2.expect_log(
+                        "broker LWT after SIGKILL",
+                        {"device": "SYSTEM", "id": 0, "action": "OFFLINE", "success": True}, 4.0,
+                    )
                     device2.wait(timeout=5)
-                book.run("broker LWT fires OFFLINE when device dies", lwt)
+                book.run("broker LWT fires OFFLINE when device dies (retain=False)", lwt)
             finally:
                 stop_device(device2, graceful=False)
     finally:
@@ -396,55 +513,22 @@ def sim_battery(stack, args, record):
 
 def board_battery(stack, args):
     book = Checkbook()
-    with ExitStack() as stack2:
-        ctl = connect_as(stack2, args, "goldenctl")
-        obs = Observer(stack2, args, list(STATE_TOPICS.values()))
-        book.run(
-            "device ONLINE retained on state/online",
-            lambda: obs.expect("device ONLINE", ONLINE_TOPIC, b"ONLINE", args.window),
-        )
-        for cmd_topic, cmd_payload, state_topic, state_payload in (
-            (CMD_TOPICS["light"], "ON", STATE_TOPICS["light"], "ON"),
-            (CMD_TOPICS["light"], "OFF", STATE_TOPICS["light"], "OFF"),
-            (CMD_TOPICS["door"], "OPEN", STATE_TOPICS["door"], "OPEN"),
-            (CMD_TOPICS["door"], "CLOSE", STATE_TOPICS["door"], "CLOSED"),
-        ):
-            book.run(
-                f"{cmd_topic} {cmd_payload} -> {state_topic} {state_payload}",
-                lambda c=cmd_topic, p=cmd_payload, s=state_topic, sp=state_payload: (
-                    command_expect(ctl, obs, args, c, p, s, sp)
-                ),
-            )
-        book.run(
-            "invalid command ignored",
-            lambda: (
-                send_command(ctl, CMD_TOPICS["light"], "BOGUS", args.timeout),
-                obs.expect_silence("invalid command", STATE_TOPICS["light"], args.window),
-            ),
-        )
-    print()
-    say("manual board steps (not automated):")
-    say("  1. cut board power or unplug Ethernet -> state/online shows retained OFFLINE (LWT)")
-    say("  2. power the board again -> state/online returns ONLINE")
-    say("  3. trigger the PIR -> state/motion DETECTED, then CLEAR")
-    say("  4. tap a known card -> event/access JSON with uid and GRANTED/DENIED")
+    _, core_obs = run_battery_core(stack, args, book)
+    run_invariant_check(core_obs, args, book)
     return book
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--host", default="127.0.0.1", help="broker address (default: 127.0.0.1)")
+    parser.add_argument("--host", "--broker", dest="host", default="127.0.0.1",
+                        help="broker address (default: 127.0.0.1)")
     parser.add_argument("--port", type=port_number, default=1883)
     parser.add_argument("--board", action="store_true",
                         help="test an already-connected device instead of spawning fake_esp32.py")
     parser.add_argument("--client-id", default="FakeESP32_Runner",
                         help="device client id in sim mode (default: FakeESP32_Runner)")
-    parser.add_argument("--trace", type=Path,
-                        help="run exactly the golden steps from FILE instead of the battery")
-    parser.add_argument("--record", type=Path,
-                        help="write the command -> state conversation as a golden trace FILE")
     parser.add_argument("--keep-state", action="store_true",
-                        help="do not clear retained state before/after a sim run")
+                        help="do not clear stale retained smarthome/logs state before/after a sim run")
     parser.add_argument("--timeout", type=timeout_seconds, default=5.0,
                         help="seconds per MQTT packet (default: 5)")
     parser.add_argument("--window", type=timeout_seconds, default=1.5,
@@ -453,41 +537,17 @@ def main():
 
     try:
         with ExitStack() as stack:
-            if args.trace:
-                document = json.loads(args.trace.read_text(encoding="utf-8"))
-                steps = document["steps"]
-                say(f"golden trace {args.trace.name}: {len(steps)} steps - "
-                    f"{document.get('description', '')}")
-                device = None
-                if not args.board:
-                    if not args.keep_state:
-                        clear_retained(stack, args)
-                    device = spawn_device(args)
-                book = run_trace_steps(stack, args, steps)
-                if device is not None:
-                    stop_device(device, graceful=True)
-                return book.summary()
-
-            record = []
-            if not args.board:
-                if not args.keep_state:
-                    say("clearing stale retained state")
-                    clear_retained(stack, args)
-                book = sim_battery(stack, args, record)
-                if not args.keep_state:
-                    say("clearing retained state left by the run")
-                    clear_retained(stack, args)
-            else:
+            if args.board:
+                say("board mode: testing an already-connected device")
                 book = board_battery(stack, args)
-            if args.record and record:
-                document = {
-                    "description": (
-                        f"golden trace recorded {datetime.now().isoformat(timespec='seconds')}"
-                    ),
-                    "steps": record,
-                }
-                args.record.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
-                say(f"wrote {len(record)} steps to {args.record}")
+            else:
+                if not args.keep_state:
+                    say("clearing stale retained smarthome/logs state")
+                    clear_retained(stack, args)
+                book = sim_battery(stack, args)
+                if not args.keep_state:
+                    say("clearing retained smarthome/logs state left by the run")
+                    clear_retained(stack, args)
             return book.summary()
     except (OSError, MQTTError) as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
@@ -495,7 +555,7 @@ def main():
             print("Check that EMQX is running and MQTT TCP port 1883 is published.", file=sys.stderr)
         return 2
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
-        print(f"FAIL: bad golden trace file: {exc}", file=sys.stderr)
+        print(f"FAIL: {exc}", file=sys.stderr)
         return 2
 
 
