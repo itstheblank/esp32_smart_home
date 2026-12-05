@@ -55,6 +55,13 @@ secrets.json
 .claude/
 mobile/mobile_app/.claude/
 
+# Runtime-generated rule state (seeded from rules.example.json at container
+# startup; persists only on the host, never tracked in git)
+server/data/rules.json
+
+# Mobile build output
+mobile/dist/
+
 # Node dependencies and system artifacts
 node_modules/
 .turbo/

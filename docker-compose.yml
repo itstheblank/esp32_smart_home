@@ -26,7 +26,8 @@ services:
     container_name: smart-home-web-server
     restart: unless-stopped
     depends_on:
-      - broker
+      broker:
+        condition: service_healthy
     environment:
       - MQTT_BROKER=broker
       - MQTT_PORT=1883
