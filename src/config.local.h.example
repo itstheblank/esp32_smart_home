@@ -6,5 +6,8 @@
 #define LOCAL_MQTT_BROKER "192.168.137.1"
 // Optional override for RFID allowlist (single UID or comma-separated literals):
 // #define LOCAL_RFID_ALLOWED_UID "C44E0307"
+// Optional Wi-Fi OTA overrides (if password set, pass --upload-flags=--auth=...):
+// #define LOCAL_OTA_HOSTNAME "esp32-smarthome-core"
+// #define LOCAL_OTA_PASSWORD ""
 
 #endif // CONFIG_LOCAL_H

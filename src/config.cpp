@@ -16,12 +16,26 @@
 #define LOCAL_MQTT_BROKER "192.168.137.1"
 #endif
 
+#ifndef LOCAL_OTA_HOSTNAME
+#define LOCAL_OTA_HOSTNAME "esp32-smarthome-core"
+#endif
+
+#ifndef LOCAL_OTA_PASSWORD
+#define LOCAL_OTA_PASSWORD ""
+#endif
+
 // ==========================================
 // NETWORK (WiFi)
 // ==========================================
 // Override locally in src/config.local.h (gitignored; see src/config.local.h.example).
 const char *WIFI_SSID = LOCAL_WIFI_SSID;
 const char *WIFI_PASSWORD = LOCAL_WIFI_PASSWORD;
+
+// ==========================================
+// OTA (Wi-Fi Firmware Update)
+// ==========================================
+const char *OTA_HOSTNAME = LOCAL_OTA_HOSTNAME;
+const char *OTA_PASSWORD = LOCAL_OTA_PASSWORD;
 
 // ==========================================
 // MQTT BROKER

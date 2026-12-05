@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include "config.h"
 #include "core/network.h"
+#include "core/ota_service.h"
 #include "core/mqtt_service.h"
 #include "core/log_service.h"
 #include "core/command_dispatcher.h"
@@ -94,6 +95,7 @@ void setup()
   Serial.println("Initializing WiFi module...");
 
   network_begin(WIFI_SSID, WIFI_PASSWORD);
+  ota_begin(OTA_HOSTNAME, OTA_PASSWORD);
 
   // Initialize devices
   door.init(1, SERVO_PIN);
@@ -120,6 +122,7 @@ void setup()
 void loop()
 {
   network_loop();
+  ota_loop(network_connected());
   MqttService::instance().loop();
 
   static bool wasMqttConnected = false;

@@ -11,6 +11,12 @@ extern const char *WIFI_SSID;
 extern const char *WIFI_PASSWORD;
 
 // ==========================================
+// OTA (Wi-Fi Firmware Update)
+// ==========================================
+extern const char *OTA_HOSTNAME;
+extern const char *OTA_PASSWORD;
+
+// ==========================================
 // MQTT BROKER
 // ==========================================
 extern const char *MQTT_BROKER;
