@@ -115,6 +115,51 @@ describe("MQTT Validators & Wire Boundary Parsing", () => {
     ).toBe(false);
   });
 
+  it("should enforce rfidDataSchema tagLen max 8 (contract v2.0.0)", () => {
+    expect(
+      RfidTagDataSchema.safeParse({ tagId: "A1B2C3D4", tagLen: 8 }).success,
+    ).toBe(true);
+    expect(
+      RfidTagDataSchema.safeParse({ tagId: "A1B2C3D4", tagLen: 9 }).success,
+    ).toBe(false);
+    expect(
+      RfidTagDataSchema.safeParse({ tagId: "A1B2C3D4", tagLen: 99 }).success,
+    ).toBe(false);
+    expect(
+      RfidTagDataSchema.safeParse({ tagId: "A1B2C3D4", tagLen: 8.5 }).success,
+    ).toBe(false);
+  });
+
+  it("should count UTF-8 byte length safely for lone surrogates", () => {
+    // Raw payload containing literal lone surrogates (not JSON-escaped):
+    // the TextEncoder fallback must normalize them to U+FFFD (3 bytes each)
+    // instead of throwing URIError from encodeURIComponent.
+    const makeLog = (msg: string) =>
+      `{"device":"SYSTEM","id":0,"action":"INFO","success":true,"data":{"msg":"${msg}"}}`;
+
+    // A few lone surrogates: must not throw and must pass (small payload)
+    const small = makeLog("\uD800\uDBFF");
+    expect(() => parseMqttLogV2Payload(small)).not.toThrow();
+    expect(parseMqttLogV2Payload(small).success).toBe(true);
+
+    // 70 lone surrogates x 3 bytes (U+FFFD) = 210 bytes > 192 budget:
+    // must be rejected fail-closed, never crash.
+    const oversized = makeLog("\uD800".repeat(70));
+    expect(parseMqttLogV2Payload(oversized).success).toBe(false);
+
+    // Same payload through the encodeURIComponent fallback branch (no
+    // TextEncoder available) — lone surrogates must still be normalized.
+    const originalEncoder = globalThis.TextEncoder;
+    try {
+      (globalThis as { TextEncoder?: unknown }).TextEncoder = undefined;
+      expect(() => parseMqttLogV2Payload(small)).not.toThrow();
+      expect(parseMqttLogV2Payload(small).success).toBe(true);
+      expect(parseMqttLogV2Payload(oversized).success).toBe(false);
+    } finally {
+      globalThis.TextEncoder = originalEncoder;
+    }
+  });
+
   it("should parse valid contract v2 logs and reject >192 UTF-8 byte or malformed logs", () => {
     const validRaw = JSON.stringify({
       device: "RFID_READER",

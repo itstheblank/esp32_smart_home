@@ -105,14 +105,7 @@ function MainApp() {
 
   const { isDarkMode, theme } = useTheme();
   const { isConnected } = useMqtt();
-  const {
-    lightState,
-    doorState,
-    motionState,
-    lastAccessEvent,
-    esp32Online,
-    doorFsm,
-  } = useDevice();
+  const { lightState, doorState, motionState, lastAccessEvent, esp32Online, doorFsm } = useDevice();
   const { appendLog } = useAppLogs();
   const { t } = useI18n();
 
@@ -228,7 +221,8 @@ function MainApp() {
       appendLog('DOOR', 'INFO', 'LOG_DOOR_STATE', { state: doorState }, 'smarthome/logs');
       showToastIfEnabled('doorToggle', {
         type: 'info',
-        title: doorState === 'OPEN' ? t('notifPopupDoorOpenedTitle') : t('notifPopupDoorClosedTitle'),
+        title:
+          doorState === 'OPEN' ? t('notifPopupDoorOpenedTitle') : t('notifPopupDoorClosedTitle'),
         description:
           doorState === 'OPEN' ? t('notifPopupDoorOpenedDesc') : t('notifPopupDoorClosedDesc'),
       });
@@ -367,10 +361,7 @@ function MainApp() {
       </View>
 
       {/* Bottom Floating Dock Bar */}
-      <FloatingDockBar
-        currentTab={currentTab}
-        onSelectTab={handleSelectTab}
-      />
+      <FloatingDockBar currentTab={currentTab} onSelectTab={handleSelectTab} />
 
       {/* Top Floating Notification Toast */}
       <InAppNotificationToast
@@ -452,4 +443,3 @@ const styles = StyleSheet.create({
     flex: 1,
   },
 });
-

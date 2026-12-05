@@ -96,8 +96,8 @@ export function mapLogToActions(log: MqttLogPayload): LogDerivedAction[] {
           log.data.result === 'GRANTED' || log.data.result === 'DENIED'
             ? log.data.result
             : log.success
-            ? 'GRANTED'
-            : 'DENIED';
+              ? 'GRANTED'
+              : 'DENIED';
         actions.push({
           type: 'ACCESS_EVENT_RECEIVED',
           event: { uid: tagId.toUpperCase(), result },

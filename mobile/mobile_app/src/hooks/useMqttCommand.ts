@@ -17,14 +17,8 @@ export interface CommandExecutionResult {
 
 export function useMqttCommand() {
   const { publish } = useMqtt();
-  const {
-    canSendCommands,
-    lightFsm,
-    doorFsm,
-    dispatchAction,
-    armWatchdog,
-    disarmWatchdog,
-  } = useDevice();
+  const { canSendCommands, lightFsm, doorFsm, dispatchAction, armWatchdog, disarmWatchdog } =
+    useDevice();
 
   const sendLightCommand = useCallback(
     async (targetCmd: LightCommand): Promise<CommandExecutionResult> => {

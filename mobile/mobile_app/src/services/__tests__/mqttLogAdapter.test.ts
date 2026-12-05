@@ -54,21 +54,25 @@ describe('MQTT contract v2 adapter (smarthome/cmd + smarthome/logs)', () => {
   });
 
   it('rolls back when firmware rejects a command (success=false)', () => {
-    expect(mapLogToActions(log({ device: 'LIGHT', action: 'TOGGLE', success: false }))).toContainEqual(
-      { type: 'LIGHT_ROLLBACK' }
-    );
-    expect(mapLogToActions(log({ device: 'DOOR', action: 'CLOSED', success: false }))).toContainEqual(
-      { type: 'DOOR_JAM_RESET' }
-    );
+    expect(
+      mapLogToActions(log({ device: 'LIGHT', action: 'TOGGLE', success: false }))
+    ).toContainEqual({ type: 'LIGHT_ROLLBACK' });
+    expect(
+      mapLogToActions(log({ device: 'DOOR', action: 'CLOSED', success: false }))
+    ).toContainEqual({ type: 'DOOR_JAM_RESET' });
   });
 
   it('maps motion and RFID events', () => {
-    expect(mapLogToActions(log({ device: 'MOTION_SENSOR', action: 'MOTION_DETECTED' }))).toContainEqual(
-      { type: 'MOTION_STATE_RECEIVED', state: 'DETECTED' }
-    );
+    expect(
+      mapLogToActions(log({ device: 'MOTION_SENSOR', action: 'MOTION_DETECTED' }))
+    ).toContainEqual({ type: 'MOTION_STATE_RECEIVED', state: 'DETECTED' });
     expect(
       mapLogToActions(
-        log({ device: 'RFID_READER', action: 'RFID_TAG_DETECTED', data: { tagId: 'a1b2c3d4', tagLen: 4 } })
+        log({
+          device: 'RFID_READER',
+          action: 'RFID_TAG_DETECTED',
+          data: { tagId: 'a1b2c3d4', tagLen: 4 },
+        })
       )
     ).toContainEqual({
       type: 'ACCESS_EVENT_RECEIVED',
@@ -117,6 +121,8 @@ describe('MQTT contract v2 adapter (smarthome/cmd + smarthome/logs)', () => {
   });
 
   it('ignores unknown devices', () => {
-    expect(mapLogToActions(log({ device: 'UNKNOWN', id: 0, action: 'INVALID_JSON', success: false }))).toEqual([]);
+    expect(
+      mapLogToActions(log({ device: 'UNKNOWN', id: 0, action: 'INVALID_JSON', success: false }))
+    ).toEqual([]);
   });
 });

@@ -1,4 +1,11 @@
-import React, { createContext, useContext, useReducer, useEffect, useCallback, useRef } from 'react';
+import React, {
+  createContext,
+  useContext,
+  useReducer,
+  useEffect,
+  useCallback,
+  useRef,
+} from 'react';
 import { MQTT_TOPICS } from '@repo/contracts';
 import { parseLogPayload, mapLogToActions } from '../services/mqttLogAdapter';
 import { WatchdogEngine, WatchdogOptions } from '../services/watchdogEngine';

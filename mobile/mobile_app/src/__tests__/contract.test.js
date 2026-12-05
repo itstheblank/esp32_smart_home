@@ -3,7 +3,10 @@ import fs from 'fs';
 import path from 'path';
 
 describe('MQTT Contract v2.0.0 Specification Tests', () => {
-  const contractPath = path.resolve(__dirname, '../../../../docs/contracts/mqtt-contract.json');
+  const contractPath = path.resolve(
+    import.meta.dirname,
+    '../../../../docs/contracts/mqtt-contract.json'
+  );
   const load = () => JSON.parse(fs.readFileSync(contractPath, 'utf8'));
 
   it('should load docs/contracts/mqtt-contract.json correctly', () => {

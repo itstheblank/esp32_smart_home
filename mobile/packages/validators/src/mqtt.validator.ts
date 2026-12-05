@@ -81,12 +81,22 @@ export function parseAccessEventPayload(raw: string): {
 
 function getUtf8ByteLength(value: string): number {
   const Encoder = (
-    globalThis as { TextEncoder?: new () => { encode: (s: string) => Uint8Array } }
+    globalThis as {
+      TextEncoder?: new () => { encode: (s: string) => Uint8Array };
+    }
   ).TextEncoder;
   if (typeof Encoder === "function") {
     return new Encoder().encode(value).length;
   }
-  return encodeURIComponent(value).replace(/%[0-9A-F]{2}/gi, "x").length;
+  // encodeURIComponent fallback: it throws URIError on lone surrogates, so
+  // replace each unpaired surrogate with U+FFFD (3 UTF-8 bytes), matching
+  // TextEncoder's replacement-character behavior.
+  let normalized = "";
+  for (const ch of value) {
+    const codePoint = ch.codePointAt(0) ?? 0;
+    normalized += codePoint >= 0xd800 && codePoint <= 0xdfff ? "\u{FFFD}" : ch;
+  }
+  return encodeURIComponent(normalized).replace(/%[0-9A-F]{2}/gi, "x").length;
 }
 
 const NonArrayRecordSchema = z.record(z.string(), z.unknown());
@@ -100,7 +110,11 @@ export const RfidTagDataSchema = z.object({
       /^[0-9A-Fa-f]{2,16}$/,
       "tagId phải là chuỗi Hex từ 2 đến 16 ký tự (vd: A1B2C3D4)",
     ),
-  tagLen: z.number().int().positive(),
+  tagLen: z
+    .number()
+    .int()
+    .positive()
+    .max(8, "tagLen không được vượt quá 8 bytes UID"),
   result: z.enum(ACCESS_RESULTS).optional(),
 });
 export type RfidTagData = z.infer<typeof RfidTagDataSchema>;
