@@ -80,3 +80,9 @@ class Config:
     # Rules Engine
     RULES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "rules.json")
     MAX_RULE_EVENTS = 100
+
+    # RFID Whitelist
+    RFID_FILE = os.getenv(
+        "RFID_FILE",
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "rfid_cards.json"),
+    )

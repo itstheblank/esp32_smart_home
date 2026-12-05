@@ -24,6 +24,43 @@ const mockBox = (name: string) => {
   return Comp;
 };
 
+const MockTouchableOpacity = ({ onPress, disabled, children, ...rest }: any) =>
+  React.createElement(
+    'button',
+    {
+      'data-rn': 'TouchableOpacity',
+      'data-testid': rest.testID,
+      onClick: () => {
+        if (!disabled) onPress?.();
+      },
+      disabled: !!disabled,
+    },
+    children
+  );
+MockTouchableOpacity.displayName = 'TouchableOpacity';
+
+const MockTextInput = ({ value, onChangeText, placeholder, disabled, editable, ...rest }: any) =>
+  React.createElement('input', {
+    'data-rn': 'TextInput',
+    'data-testid': rest.testID,
+    value: value ?? '',
+    placeholder,
+    disabled: disabled === true || editable === false,
+    onChange: (event: any) => onChangeText?.(event?.target?.value ?? ''),
+  });
+MockTextInput.displayName = 'TextInput';
+
+const MockSwitch = ({ value, onValueChange, disabled, ...rest }: any) =>
+  React.createElement('input', {
+    'data-rn': 'Switch',
+    type: 'checkbox',
+    'data-testid': rest.testID,
+    checked: !!value,
+    disabled: !!disabled,
+    onChange: () => onValueChange?.(!value),
+  });
+MockSwitch.displayName = 'Switch';
+
 vi.mock('react-native-svg', () => ({
   default: ({ children }: any) => React.createElement('svg', null, children),
   Svg: ({ children }: any) => React.createElement('svg', null, children),
@@ -40,11 +77,12 @@ vi.mock('react-native-svg', () => ({
 vi.mock('react-native', () => ({
   View: mockBox('View'),
   Text: ({ children }: any) => React.createElement('span', null, children),
-  TouchableOpacity: mockBox('TouchableOpacity'),
   TouchableWithoutFeedback: mockBox('TouchableWithoutFeedback'),
   ScrollView: mockBox('ScrollView'),
-  TextInput: () => React.createElement('input'),
-  Switch: () => React.createElement('input', { type: 'checkbox' }),
+  TextInput: MockTextInput,
+  Switch: MockSwitch,
+  Pressable: MockTouchableOpacity,
+  TouchableOpacity: MockTouchableOpacity,
   ActivityIndicator: mockBox('ActivityIndicator'),
   Modal: ({ visible, children }: any) =>
     visible ? React.createElement('div', null, children) : null,

@@ -4,14 +4,16 @@ import queue
 import re
 import urllib.parse
 from http.server import BaseHTTPRequestHandler
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Optional
 
 from config import validate_command_payload
 from services.event_db import parse_since
+from services.rfid_store import DuplicateCardError
 
 if TYPE_CHECKING:
     from services.log_store import LogStore
     from services.mqtt_service import MqttService
+    from services.rfid_store import RfidWhitelistStore
     from services.rule_engine import RuleEngine
 
 MAX_REQUEST_BODY_BYTES = 65536
@@ -40,11 +42,21 @@ class ApiController(BaseHTTPRequestHandler):
     log_store = None
     mqtt_service = None
     rule_engine = None
+    rfid_store: Optional["RfidWhitelistStore"] = None
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
     def log_message(self, format, *args):
         # Silence default HTTP access logs in console to keep terminal output clean
         return
+
+    def do_OPTIONS(self):
+        """CORS preflight: allows the Mobile app (different origin) to call the REST API."""
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def do_HEAD(self):
         self._handle_get(send_body=False)
@@ -182,6 +194,17 @@ class ApiController(BaseHTTPRequestHandler):
         elif path == "/api/rules/events":
             self._send_json(200, self.rule_engine.list_events(), send_body=send_body)
 
+        # 7b. API: RFID Whitelist (list)
+        elif path == "/api/rfid":
+            if self.rfid_store is None:
+                self._send_json(
+                    503,
+                    {"status": "error", "message": "RFID whitelist store unavailable"},
+                    send_body=send_body,
+                )
+                return
+            self._send_json(200, self.rfid_store.list_cards(), send_body=send_body)
+
         # 8. API: Server-Sent Events (SSE) Stream
         elif path == "/api/stream":
             self.send_response(200)
@@ -243,6 +266,21 @@ class ApiController(BaseHTTPRequestHandler):
             self.log_store.clear()
             self._send_json(200, {"status": "ok"})
 
+        # 2b. API: Register RFID Card
+        elif path == "/api/rfid":
+            if self.rfid_store is None:
+                self._send_json(503, {"status": "error", "message": "RFID whitelist store unavailable"})
+                return
+            try:
+                card = self.rfid_store.create_card(self._read_json())
+                self._send_json(201, {"status": "ok", "card": card})
+            except DuplicateCardError as e:
+                self._send_json(409, {"status": "error", "message": str(e)})
+            except ValueError as e:
+                self._send_json(400, {"status": "error", "message": str(e)})
+            except Exception as e:
+                self._send_json(500, {"status": "error", "message": str(e)})
+
         # 3. API: Create Rule
         elif path == "/api/rules":
             try:
@@ -288,9 +326,9 @@ class ApiController(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
 
         # API: Update Rule
-        match = re.match(r"^/api/rules/([A-Za-z0-9_-]+)$", path)
-        if match:
-            rule_id = match.group(1)
+        rule_match = re.match(r"^/api/rules/([A-Za-z0-9_-]+)$", path)
+        if rule_match:
+            rule_id = rule_match.group(1)
             try:
                 rule = self.rule_engine.update_rule(rule_id, self._read_json())
                 if rule:
@@ -301,22 +339,56 @@ class ApiController(BaseHTTPRequestHandler):
                 self._send_json(400, {"status": "error", "message": str(e)})
             except Exception as e:
                 self._send_json(500, {"status": "error", "message": str(e)})
-        else:
-            self._send_json(404, {"error": "Not Found"})
+            return
+
+        # API: Update RFID Card
+        rfid_match = re.match(r"^/api/rfid/([A-Za-z0-9%:-]+)$", path)
+        if rfid_match:
+            if self.rfid_store is None:
+                self._send_json(503, {"status": "error", "message": "RFID whitelist store unavailable"})
+                return
+            uid = urllib.parse.unquote(rfid_match.group(1))
+            try:
+                card = self.rfid_store.update_card(uid, self._read_json())
+                if card:
+                    self._send_json(200, {"status": "ok", "card": card})
+                else:
+                    self._send_json(404, {"status": "error", "message": "RFID card not found"})
+            except ValueError as e:
+                self._send_json(400, {"status": "error", "message": str(e)})
+            except Exception as e:
+                self._send_json(500, {"status": "error", "message": str(e)})
+            return
+
+        self._send_json(404, {"error": "Not Found"})
 
     def do_DELETE(self):
         path = urllib.parse.urlparse(self.path).path
 
         # API: Delete Rule
-        match = re.match(r"^/api/rules/([A-Za-z0-9_-]+)$", path)
-        if match:
-            rule_id = match.group(1)
+        rule_match = re.match(r"^/api/rules/([A-Za-z0-9_-]+)$", path)
+        if rule_match:
+            rule_id = rule_match.group(1)
             if self.rule_engine.delete_rule(rule_id):
                 self._send_json(200, {"status": "ok"})
             else:
                 self._send_json(404, {"status": "error", "message": "Rule not found"})
-        else:
-            self._send_json(404, {"error": "Not Found"})
+            return
+
+        # API: Delete RFID Card
+        rfid_match = re.match(r"^/api/rfid/([A-Za-z0-9%:-]+)$", path)
+        if rfid_match:
+            if self.rfid_store is None:
+                self._send_json(503, {"status": "error", "message": "RFID whitelist store unavailable"})
+                return
+            uid = urllib.parse.unquote(rfid_match.group(1))
+            if self.rfid_store.delete_card(uid):
+                self._send_json(200, {"status": "ok"})
+            else:
+                self._send_json(404, {"status": "error", "message": "RFID card not found"})
+            return
+
+        self._send_json(404, {"error": "Not Found"})
 
     def _read_json(self, expect_dict: bool = True) -> dict:
         raw_len = self.headers.get("Content-Length")
@@ -364,6 +436,8 @@ class ApiController(BaseHTTPRequestHandler):
         self.send_response(status_code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        # CORS: lets the Mobile app (different origin) consume the REST API.
+        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         if send_body:
             self.wfile.write(body)

@@ -85,6 +85,36 @@ export const AppIcons = {
       <Path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z" />
     </Svg>
   ),
+  Rules: ({ size = 22, color = '#111216', style }: IconProps) => (
+    <Svg width={size} height={size} viewBox="0 0 24 24" style={style}>
+      <Line x1="3" y1="6" x2="21" y2="6" stroke={color} strokeWidth={2} strokeLinecap="round" />
+      <Circle cx={14} cy={6} r={2.6} fill={color} />
+      <Line x1="3" y1="12" x2="21" y2="12" stroke={color} strokeWidth={2} strokeLinecap="round" />
+      <Circle cx={8} cy={12} r={2.6} fill={color} />
+      <Line x1="3" y1="18" x2="21" y2="18" stroke={color} strokeWidth={2} strokeLinecap="round" />
+      <Circle cx={16} cy={18} r={2.6} fill={color} />
+    </Svg>
+  ),
+  RulesOutline: ({ size = 22, color = '#8E8E93', style }: IconProps) => (
+    <Svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke={color}
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      style={style}
+    >
+      <Line x1="3" y1="6" x2="21" y2="6" />
+      <Circle cx={14} cy={6} r={2.6} />
+      <Line x1="3" y1="12" x2="21" y2="12" />
+      <Circle cx={8} cy={12} r={2.6} />
+      <Line x1="3" y1="18" x2="21" y2="18" />
+      <Circle cx={16} cy={18} r={2.6} />
+    </Svg>
+  ),
 
   // --- 2. DEVICE HARDWARE ---
   LightbulbOn: ({ size = 26, color = '#FFC700', style }: IconProps) => (

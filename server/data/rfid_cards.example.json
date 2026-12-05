@@ -1,0 +1,15 @@
+[
+  {
+    "uid": "C44E0307",
+    "cardName": "Master Card",
+    "ownerName": "Admin Root",
+    "isActive": true,
+    "registeredAt": "2026-01-01T00:00:00+00:00"
+  },
+  {
+    "uid": "E61E4603",
+    "cardName": "Test Card (delete or disable on production)",
+    "isActive": false,
+    "registeredAt": "2026-01-01T00:00:00+00:00"
+  }
+]

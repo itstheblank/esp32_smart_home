@@ -7,7 +7,7 @@ import { SafeShield } from './SafeShield';
 import { QuickActionsModal } from '../common/QuickActionsModal';
 import { componentTokens } from '@repo/design-tokens';
 
-export type TabType = 'home' | 'events' | 'settings';
+export type TabType = 'home' | 'events' | 'rules' | 'settings';
 
 interface FloatingDockBarProps {
   currentTab: TabType;
@@ -17,7 +17,7 @@ interface FloatingDockBarProps {
 /**
  * FloatingDockBar Component
  * Fully responsive bottom dock navigation with 100% equal spacing distribution.
- * Constrained with maxWidth for tablet/desktop viewports and fluid 25% flex slots.
+ * Constrained with maxWidth for tablet/desktop viewports and fluid 20% flex slots.
  */
 export const FloatingDockBar: React.FC<FloatingDockBarProps> = ({ currentTab, onSelectTab }) => {
   const { isDarkMode } = useTheme();
@@ -40,7 +40,7 @@ export const FloatingDockBar: React.FC<FloatingDockBarProps> = ({ currentTab, on
             },
           ]}
         >
-          {/* Slot 1: Home Tab (25% equal width) */}
+          {/* Slot 1: Home Tab (20% equal width) */}
           <View style={styles.tabSlot}>
             <TouchableOpacity
               style={styles.tabButton}
@@ -64,7 +64,7 @@ export const FloatingDockBar: React.FC<FloatingDockBarProps> = ({ currentTab, on
             </TouchableOpacity>
           </View>
 
-          {/* Slot 2: Events Tab (25% equal width) */}
+          {/* Slot 2: Events Tab (20% equal width) */}
           <View style={styles.tabSlot}>
             <TouchableOpacity
               style={styles.tabButton}
@@ -88,7 +88,31 @@ export const FloatingDockBar: React.FC<FloatingDockBarProps> = ({ currentTab, on
             </TouchableOpacity>
           </View>
 
-          {/* Slot 3: Quick Actions FAB (+) (25% equal width, perfectly centered) */}
+          {/* Slot 3: Rules Tab (20% equal width) */}
+          <View style={styles.tabSlot}>
+            <TouchableOpacity
+              style={styles.tabButton}
+              onPress={() => onSelectTab('rules')}
+              activeOpacity={0.7}
+            >
+              {currentTab === 'rules' ? (
+                <AppIcons.Rules size={22} color={activeColor} />
+              ) : (
+                <AppIcons.RulesOutline size={22} color={inactiveColor} />
+              )}
+              <Text
+                style={[
+                  styles.tabLabel,
+                  { color: currentTab === 'rules' ? activeColor : inactiveColor },
+                ]}
+                numberOfLines={1}
+              >
+                {t('navRules')}
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          {/* Slot 4: Quick Actions FAB (+) (20% equal width, perfectly centered) */}
           <View style={styles.tabSlot}>
             <TouchableOpacity
               style={[
@@ -104,7 +128,7 @@ export const FloatingDockBar: React.FC<FloatingDockBarProps> = ({ currentTab, on
             </TouchableOpacity>
           </View>
 
-          {/* Slot 4: Settings Tab (25% equal width) */}
+          {/* Slot 5: Settings Tab (20% equal width) */}
           <View style={styles.tabSlot}>
             <TouchableOpacity
               style={styles.tabButton}
@@ -152,7 +176,7 @@ const styles = StyleSheet.create({
   },
   dockContainer: {
     width: '92%',
-    maxWidth: 420, // Prevents over-stretching on tablets and desktop windows
+    maxWidth: 480, // Prevents over-stretching on tablets and desktop windows (5 slots)
     marginBottom: 22,
     height: componentTokens.dock.height || 68,
     borderRadius: 36, // var(--radius-dock)
@@ -160,7 +184,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 6,
+    paddingHorizontal: 4,
     // Soft drop shadow matching prototype: box-shadow: var(--shadow-dock)
     shadowColor: '#000000',
     shadowOffset: { width: 0, height: 10 },
@@ -168,7 +192,7 @@ const styles = StyleSheet.create({
     elevation: 8,
   },
   tabSlot: {
-    flex: 1, // Exactly 25% equal distribution across all 4 items
+    flex: 1, // Exactly 20% equal distribution across all 5 items
     height: '100%',
     alignItems: 'center',
     justifyContent: 'center',
@@ -180,7 +204,7 @@ const styles = StyleSheet.create({
     width: '100%',
   },
   tabLabel: {
-    fontSize: 10.5,
+    fontSize: 10,
     fontWeight: '700',
     marginTop: 3,
     letterSpacing: 0.1,

@@ -9,8 +9,14 @@ import {
   RfidAccessCard,
   EnergyBanner,
 } from '../components/cards';
-import { SplashScreen, DashboardScreen, ActivityLogScreen, SettingsScreen } from '../screens';
-import { FloatingDockBar } from '../components/navigation/FloatingDockBar';
+import {
+  SplashScreen,
+  DashboardScreen,
+  ActivityLogScreen,
+  RulesScreen,
+  SettingsScreen,
+} from '../screens';
+import { FloatingDockBar, TabType } from '../components/navigation/FloatingDockBar';
 import { SafeShield } from '../components/navigation/SafeShield';
 import { AppHeader } from '../components/navigation/AppHeader';
 import { RobotAvatar } from '../components/common/RobotAvatar';
@@ -22,6 +28,8 @@ describe('Component Module & UI Exports Integrity', () => {
     expect(typeof AppIcons.Home).toBe('function');
     expect(typeof AppIcons.HomeOutline).toBe('function');
     expect(typeof AppIcons.Events).toBe('function');
+    expect(typeof AppIcons.Rules).toBe('function');
+    expect(typeof AppIcons.RulesOutline).toBe('function');
     expect(typeof AppIcons.Settings).toBe('function');
     expect(typeof AppIcons.Plus).toBe('function');
     expect(typeof AppIcons.LightbulbOn).toBe('function');
@@ -54,11 +62,17 @@ describe('Component Module & UI Exports Integrity', () => {
     expect(QuickActionsModal).toBeDefined();
   });
 
-  it('exports all 4 full screens in Chặng 4', () => {
+  it('exports all 5 full screens in Chặng 4 & Phase 4', () => {
     expect(SplashScreen).toBeDefined();
     expect(DashboardScreen).toBeDefined();
     expect(ActivityLogScreen).toBeDefined();
+    expect(RulesScreen).toBeDefined();
     expect(SettingsScreen).toBeDefined();
+  });
+
+  it('exposes the 5-slot TabType including the rules tab', () => {
+    const tabs: TabType[] = ['home', 'events', 'rules', 'settings'];
+    expect(tabs).toContain('rules');
   });
 
   it('contains quick actions and audit labels in translations', () => {
@@ -68,5 +82,16 @@ describe('Component Module & UI Exports Integrity', () => {
     expect(translations.en.auditLabel).toBe('SYSTEM AUDIT');
     expect(translations.vi.quickActionArmAll).toBeDefined();
     expect(translations.vi.quickActionLightsOff).toBeDefined();
+  });
+
+  it('contains server-synced rules and RFID whitelist translations', () => {
+    expect(translations.vi.navRules).toBe('Quy Tắc');
+    expect(translations.en.navRules).toBe('Rules');
+    expect(translations.vi.rulesTitle).toBeDefined();
+    expect(translations.en.rulesTitle).toBeDefined();
+    expect(translations.vi.wlAddBtn).toBeDefined();
+    expect(translations.en.wlAddBtn).toBeDefined();
+    expect(translations.vi.LOG_RULE_FIRED).toBeDefined();
+    expect(translations.en.LOG_SERVER_EVENT).toBeDefined();
   });
 });

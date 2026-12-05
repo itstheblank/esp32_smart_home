@@ -14,6 +14,7 @@ from services.event_db import EventDatabase
 from services.log_store import LogStore
 from services.mqtt_service import MqttService
 from services.rule_engine import RuleEngine
+from services.rfid_store import RfidWhitelistStore
 from controllers.api_controller import ApiController
 
 try:
@@ -87,11 +88,13 @@ def main():
         rules_file=Config.RULES_FILE,
         max_events=Config.MAX_RULE_EVENTS
     )
+    rfid_store = RfidWhitelistStore(rfid_file=Config.RFID_FILE)
 
     # 2. Inject dependencies into Controller
     ApiController.log_store = log_store
     ApiController.mqtt_service = mqtt_service
     ApiController.rule_engine = rule_engine
+    ApiController.rfid_store = rfid_store
 
     # 3. Evaluate every incoming log against the rules
     log_store.add_listener(rule_engine.handle_log)

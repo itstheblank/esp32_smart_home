@@ -2,11 +2,21 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { StructuredLogEvent, LogCategory, ASYNC_CONFIG } from '@repo/contracts';
+import { ServerLogEntry } from '../services/serverApiClient';
+import { mergeServerHistory, SERVER_COMBINED_LOG_CAP } from '../services/serverLogMapper';
 
 const STORAGE_LOGS_KEY = 'APP_LOGS_CACHE';
+/**
+ * Local persistence keeps the original 50-item ring buffer semantics
+ * (ASYNC_CONFIG.RING_BUFFER_MAX_SIZE stays the SSOT for that cap), while the
+ * in-memory combined view may hold up to SERVER_COMBINED_LOG_CAP entries
+ * hydrated from `GET /api/logs`.
+ */
+const LOCAL_PERSIST_LIMIT = ASYNC_CONFIG.RING_BUFFER_MAX_SIZE;
 
 export interface LogContextValue {
   logs: StructuredLogEvent[];
+  serverHistory: StructuredLogEvent[];
   activeFilter: LogCategory | 'ALL';
   filteredLogs: StructuredLogEvent[];
   appendLog: (
@@ -17,6 +27,7 @@ export interface LogContextValue {
     rawTopic?: string,
     rawPayload?: string
   ) => void;
+  hydrateLogsFromServer: (records: ServerLogEntry[]) => void;
   setFilter: (category: LogCategory | 'ALL') => void;
   clearLogs: () => void;
 }
@@ -36,6 +47,10 @@ export const LogProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     return [];
   });
+
+  // Hydrated server-side history (newest first). Kept separate from the live
+  // ring buffer so the Events screen can show how many entries were synced.
+  const [serverHistory, setServerHistory] = useState<StructuredLogEvent[]>([]);
 
   const [activeFilter, setActiveFilter] = useState<LogCategory | 'ALL'>('ALL');
 
@@ -82,20 +97,33 @@ export const LogProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
 
       setLogs((prev) => {
-        // Enforce Ring Buffer bound of 50 items O(1)
+        // In-memory combined view stays bounded; the local ring buffer cap
+        // (ASYNC_CONFIG.RING_BUFFER_MAX_SIZE = 50) still governs persistence.
         const updated = [newEntry, ...prev];
-        if (updated.length > ASYNC_CONFIG.RING_BUFFER_MAX_SIZE) {
-          updated.length = ASYNC_CONFIG.RING_BUFFER_MAX_SIZE;
+        if (updated.length > SERVER_COMBINED_LOG_CAP) {
+          updated.length = SERVER_COMBINED_LOG_CAP;
         }
-        saveLogsToStorage(updated);
+        saveLogsToStorage(updated.slice(0, LOCAL_PERSIST_LIMIT));
         return updated;
       });
     },
     []
   );
 
+  const hydrateLogsFromServer = useCallback((records: ServerLogEntry[]) => {
+    // Dedupe + merge against live logs; also expose the mapped history so the
+    // Events screen can display the synced count.
+    setServerHistory(mergeServerHistory(records, []));
+    setLogs((prev) => {
+      const merged = mergeServerHistory(records, prev);
+      saveLogsToStorage(merged.slice(0, LOCAL_PERSIST_LIMIT));
+      return merged;
+    });
+  }, []);
+
   const clearLogs = useCallback(() => {
     setLogs([]);
+    setServerHistory([]);
     saveLogsToStorage([]);
   }, []);
 
@@ -106,9 +134,11 @@ export const LogProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const value: LogContextValue = {
     logs,
+    serverHistory,
     activeFilter,
     filteredLogs,
     appendLog,
+    hydrateLogsFromServer,
     setFilter: setActiveFilter,
     clearLogs,
   };

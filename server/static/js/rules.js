@@ -462,6 +462,109 @@ function renderEvents() {
 }
 
 // ---------------------------------------------------------------------------
+// RFID whitelist
+// ---------------------------------------------------------------------------
+let rfidCards = [];
+
+async function loadRfidCards() {
+  try {
+    const res = await fetch("/api/rfid");
+    if (!res.ok) {
+      showToast(`Error loading RFID cards (HTTP ${res.status})`);
+      return;
+    }
+    const data = await res.json();
+    if (!Array.isArray(data)) return;
+    rfidCards = data;
+    renderRfidCards();
+  } catch (e) { /* server unreachable */ }
+}
+
+function renderRfidCards() {
+  const tbody = document.getElementById("rfidBody");
+  if (rfidCards.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="5" class="empty-state">No cards registered yet. Add one below or from the Mobile app.</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = rfidCards.map(card => `
+    <tr>
+      <td><code>${esc(card.uid)}</code></td>
+      <td><b>${esc(card.cardName)}</b><br><small style="color:#666;">${esc(card.registeredAt ?? "")}</small></td>
+      <td>${esc(card.ownerName ?? "-")}</td>
+      <td><span class="${card.isActive ? "status-ok" : "status-fail"}">●</span> ${card.isActive ? "active" : "disabled"}</td>
+      <td class="row-actions">
+        <button class="btn btn-small rfid-toggle-btn" data-rfid-uid="${esc(card.uid)}">${card.isActive ? "Disable" : "Enable"}</button>
+        <button class="btn btn-small btn-danger rfid-delete-btn" data-rfid-uid="${esc(card.uid)}">Delete</button>
+      </td>
+    </tr>`).join("");
+}
+
+async function addRfidCard() {
+  const uid = document.getElementById("rfidUid").value.trim();
+  const cardName = document.getElementById("rfidName").value.trim();
+  const ownerName = document.getElementById("rfidOwner").value.trim();
+  if (!uid) { showToast("Error: Card UID is required"); return; }
+  if (!cardName) { showToast("Error: Card Name is required"); return; }
+
+  try {
+    const res = await fetch("/api/rfid", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ uid, cardName, ownerName: ownerName || undefined, isActive: true })
+    });
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok || result.status !== "ok") {
+      showToast(`Error: ${result.message || `HTTP ${res.status}`}`);
+      return;
+    }
+    document.getElementById("rfidUid").value = "";
+    document.getElementById("rfidName").value = "";
+    document.getElementById("rfidOwner").value = "";
+    showToast("Card registered");
+    await loadRfidCards();
+  } catch (err) {
+    showToast("Network Error: Could not reach web server");
+  }
+}
+
+async function toggleRfidCard(uid) {
+  const card = rfidCards.find(c => c.uid === uid);
+  if (!card) return;
+  try {
+    const res = await fetch(`/api/rfid/${encodeURIComponent(uid)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ isActive: !card.isActive })
+    });
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok || result.status !== "ok") {
+      showToast(`Error: ${result.message || `HTTP ${res.status}`}`);
+    }
+    await loadRfidCards();
+  } catch (err) {
+    showToast("Network Error: Could not reach web server");
+  }
+}
+
+async function deleteRfidCard(uid) {
+  if (!confirm(`Delete RFID card "${uid}" from the whitelist?`)) return;
+  try {
+    const res = await fetch(`/api/rfid/${encodeURIComponent(uid)}`, { method: "DELETE" });
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok || result.status !== "ok") {
+      showToast(`Error: ${result.message || `HTTP ${res.status}`}`);
+      await loadRfidCards();
+      return;
+    }
+    showToast("Card deleted");
+    await loadRfidCards();
+  } catch (err) {
+    showToast("Network Error: Could not reach web server");
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Data loading
 // ---------------------------------------------------------------------------
 async function loadRules() {
@@ -508,10 +611,22 @@ window.onload = () => {
     if (delBtn) deleteRule(delBtn.dataset.ruleId);
   });
 
+  const rfidBody = document.getElementById("rfidBody");
+  rfidBody.addEventListener("click", (ev) => {
+    const toggleBtn = ev.target.closest(".rfid-toggle-btn");
+    if (toggleBtn) {
+      toggleRfidCard(toggleBtn.dataset.rfidUid);
+      return;
+    }
+    const delBtn = ev.target.closest(".rfid-delete-btn");
+    if (delBtn) deleteRfidCard(delBtn.dataset.rfidUid);
+  });
+
   resetBuilder();
   addConditionRow();
   addActionRow();
   loadRules();
   loadEvents();
-  setInterval(() => { loadRules(); loadEvents(); }, 5000);
+  loadRfidCards();
+  setInterval(() => { loadRules(); loadEvents(); loadRfidCards(); }, 5000);
 };

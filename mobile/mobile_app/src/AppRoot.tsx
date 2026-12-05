@@ -23,14 +23,23 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { SplashScreen } from './screens/SplashScreen';
 import { DashboardScreen } from './screens/DashboardScreen';
 import { ActivityLogScreen } from './screens/ActivityLogScreen';
+import { RulesScreen } from './screens/RulesScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { AppHeader } from './components/navigation/AppHeader';
 import { FloatingDockBar, TabType } from './components/navigation/FloatingDockBar';
 import { InAppNotificationToast } from './components/common/InAppNotificationToast';
+import { ServerApiClient, buildServerBaseUrl } from './services/serverApiClient';
+import { SERVER_HISTORY_FETCH_LIMIT } from './services/serverLogMapper';
 
 const STORAGE_UNLOCKED_KEY = 'APP_IS_UNLOCKED';
 const STORAGE_TAB_KEY = 'APP_CURRENT_TAB';
 const STORAGE_NOTIF_STATE_KEY = 'SMARTHOME_NOTIF_CFG_STATE';
+
+const SERVER_TAB_KEYS: TabType[] = ['home', 'events', 'rules', 'settings'];
+
+function parseStoredTab(raw: string | null): TabType | null {
+  return SERVER_TAB_KEYS.find((tab) => tab === raw) ?? null;
+}
 
 interface NotifPreferences {
   doorToggle: boolean;
@@ -95,18 +104,15 @@ function MainApp() {
 
   const [currentTab, setCurrentTab] = useState<TabType>(() => {
     if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-      const savedTab = window.localStorage.getItem(STORAGE_TAB_KEY);
-      if (savedTab === 'home' || savedTab === 'events' || savedTab === 'settings') {
-        return savedTab as TabType;
-      }
+      return parseStoredTab(window.localStorage.getItem(STORAGE_TAB_KEY)) ?? 'home';
     }
     return 'home';
   });
 
   const { isDarkMode, theme } = useTheme();
-  const { isConnected } = useMqtt();
+  const { isConnected, brokerConfig } = useMqtt();
   const { lightState, doorState, motionState, lastAccessEvent, esp32Online, doorFsm } = useDevice();
-  const { appendLog } = useAppLogs();
+  const { appendLog, hydrateLogsFromServer } = useAppLogs();
   const { t } = useI18n();
 
   // Async restore for Native and Web fallback
@@ -121,8 +127,9 @@ function MainApp() {
 
     AsyncStorage.getItem(STORAGE_TAB_KEY)
       .then((savedTab) => {
-        if (savedTab === 'home' || savedTab === 'events' || savedTab === 'settings') {
-          setCurrentTab(savedTab as TabType);
+        const tab = parseStoredTab(savedTab);
+        if (tab) {
+          setCurrentTab(tab);
         }
       })
       .catch(() => {});
@@ -339,6 +346,33 @@ function MainApp() {
     }
   }, [isConnected, appendLog, showToastIfEnabled, t]);
 
+  // Server History Sync: hydrate the Events screen from GET /api/logs on
+  // startup and whenever the broker host changes. Failures stay silent so
+  // offline / broker-only mode keeps working (local ring buffer unaffected).
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const serverHost = brokerConfig.host;
+  const refreshServerHistory = useCallback(async () => {
+    if (!mountedRef.current) return;
+    setHistoryLoading(true);
+    try {
+      const client = new ServerApiClient({ baseUrl: buildServerBaseUrl(serverHost) });
+      const entries = await client.fetchLogs({ limit: SERVER_HISTORY_FETCH_LIMIT });
+      if (mountedRef.current) {
+        hydrateLogsFromServer(entries);
+      }
+    } catch (_) {
+      // Server :5000 unreachable — keep the local-only experience.
+    } finally {
+      if (mountedRef.current) {
+        setHistoryLoading(false);
+      }
+    }
+  }, [serverHost, hydrateLogsFromServer]);
+
+  useEffect(() => {
+    refreshServerHistory();
+  }, [refreshServerHistory]);
+
   if (!isUnlocked) {
     return <SplashScreen onUnlock={handleUnlock} />;
   }
@@ -356,7 +390,13 @@ function MainApp() {
       {/* Main Tab Screen Content */}
       <View style={styles.screenWrapper}>
         {currentTab === 'home' && <DashboardScreen />}
-        {currentTab === 'events' && <ActivityLogScreen />}
+        {currentTab === 'events' && (
+          <ActivityLogScreen
+            onRefreshHistory={refreshServerHistory}
+            historyLoading={historyLoading}
+          />
+        )}
+        {currentTab === 'rules' && <RulesScreen />}
         {currentTab === 'settings' && <SettingsScreen />}
       </View>
 

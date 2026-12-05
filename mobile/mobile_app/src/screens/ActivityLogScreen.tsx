@@ -6,10 +6,19 @@ import { useI18n } from '../context/I18nContext';
 import { AppIcons } from '../components/common/AppIcons';
 import { SystemAuditCard } from '../components/cards/SystemAuditCard';
 import { radius, spacing } from '@repo/design-tokens';
-import { LogCategory, StructuredLogEvent } from '@repo/contracts';
+import { ASYNC_CONFIG, LogCategory, StructuredLogEvent } from '@repo/contracts';
 
-export const ActivityLogScreen: React.FC = () => {
-  const { filteredLogs, activeFilter, setFilter, clearLogs, logs } = useAppLogs();
+interface ActivityLogScreenProps {
+  /** Wired by AppRoot: re-fetches `GET /api/logs` server history. */
+  onRefreshHistory?: () => void;
+  historyLoading?: boolean;
+}
+
+export const ActivityLogScreen: React.FC<ActivityLogScreenProps> = ({
+  onRefreshHistory,
+  historyLoading = false,
+}) => {
+  const { filteredLogs, activeFilter, setFilter, clearLogs, logs, serverHistory } = useAppLogs();
   const { theme, isDarkMode } = useTheme();
   const { t } = useI18n();
 
@@ -87,30 +96,54 @@ export const ActivityLogScreen: React.FC = () => {
     );
   };
 
+  const serverSyncedBeyondRing = serverHistory.length > ASYNC_CONFIG.RING_BUFFER_MAX_SIZE;
+  const headerSubtitle = serverSyncedBeyondRing
+    ? t('logCountSyncedLabel', { total: logs.length, synced: serverHistory.length })
+    : `${t('logCountLabel')} ${logs.length}/${ASYNC_CONFIG.RING_BUFFER_MAX_SIZE}`;
+
   return (
     <View style={[styles.container, { backgroundColor: theme.appBackground }]}>
       {/* Header Bar */}
       <View style={styles.headerBar}>
         <View style={styles.headerTitleCol}>
           <Text style={[styles.title, { color: theme.textPrimary }]}>{t('eventPageTitle')}</Text>
-          <Text style={[styles.subtitle, { color: theme.textSecondary }]}>
-            {t('logCountLabel')} {logs.length}/50
-          </Text>
+          <Text style={[styles.subtitle, { color: theme.textSecondary }]}>{headerSubtitle}</Text>
         </View>
 
-        {logs.length > 0 && (
-          <TouchableOpacity
-            style={[
-              styles.clearBtn,
-              { backgroundColor: isDarkMode ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.04)' },
-            ]}
-            onPress={clearLogs}
-            activeOpacity={0.7}
-          >
-            <AppIcons.Close size={14} color="#EF4444" />
-            <Text style={styles.clearBtnText}>{t('btnClearLogs')}</Text>
-          </TouchableOpacity>
-        )}
+        <View style={styles.headerActionsCol}>
+          {onRefreshHistory && (
+            <TouchableOpacity
+              style={[
+                styles.clearBtn,
+                {
+                  backgroundColor: isDarkMode ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.04)',
+                },
+              ]}
+              onPress={onRefreshHistory}
+              disabled={historyLoading}
+              activeOpacity={0.7}
+            >
+              <AppIcons.Refresh size={14} color="#2563EB" />
+              <Text style={styles.refreshBtnText}>{t('btnRefreshHistory')}</Text>
+            </TouchableOpacity>
+          )}
+
+          {logs.length > 0 && (
+            <TouchableOpacity
+              style={[
+                styles.clearBtn,
+                {
+                  backgroundColor: isDarkMode ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.04)',
+                },
+              ]}
+              onPress={clearLogs}
+              activeOpacity={0.7}
+            >
+              <AppIcons.Close size={14} color="#EF4444" />
+              <Text style={styles.clearBtnText}>{t('btnClearLogs')}</Text>
+            </TouchableOpacity>
+          )}
+        </View>
       </View>
 
       {/* System Audit / Event Summary Banner (SSOT Figma 2-115 & Prototype Event Hero Card) */}
@@ -220,6 +253,16 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderRadius: radius.md,
     gap: 4,
+  },
+  headerActionsCol: {
+    flexDirection: 'column',
+    alignItems: 'flex-end',
+    gap: 6,
+  },
+  refreshBtnText: {
+    color: '#2563EB',
+    fontSize: 12,
+    fontWeight: '700',
   },
   clearBtnText: {
     color: '#EF4444',

@@ -1,0 +1,300 @@
+import { describe, it, expect, vi } from 'vitest';
+import {
+  ServerApiClient,
+  ServerApiError,
+  buildServerBaseUrl,
+  DEFAULT_SERVER_PORT,
+} from '../serverApiClient';
+
+type FetchCall = { input: string; init: RequestInit | undefined };
+
+/** Injectable fetch double: records every call and replies from a handler. */
+function makeFetch(
+  handler: (url: string, init: RequestInit | undefined) => Promise<Response> | Response
+) {
+  const calls: FetchCall[] = [];
+  const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push({ input: String(input), init });
+    return handler(String(input), init);
+  });
+  return { fetchFn, calls };
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    text: async () => JSON.stringify(body),
+  } as unknown as Response;
+}
+
+const SAMPLE_RULE = {
+  id: 'abc123',
+  name: 'Motion light',
+  enabled: true,
+  match: { device: 'MOTION_SENSOR', id: null },
+  conditions: [{ field: 'action', operator: 'eq', value: 'MOTION_DETECTED' }],
+  actions: [{ type: 'command', device: 'LIGHT', id: 1, action: 'ON' }],
+  cooldownSec: 0,
+  triggerCount: 0,
+};
+
+describe('buildServerBaseUrl', () => {
+  it('builds http://<host>:5000 from a bare IPv4 host', () => {
+    expect(buildServerBaseUrl('192.168.1.15')).toBe('http://192.168.1.15:5000');
+  });
+
+  it('uses the default port 5000', () => {
+    expect(DEFAULT_SERVER_PORT).toBe(5000);
+    expect(buildServerBaseUrl('mybroker.local')).toBe('http://mybroker.local:5000');
+  });
+
+  it('trims whitespace around the host', () => {
+    expect(buildServerBaseUrl('  10.0.0.2  ')).toBe('http://10.0.0.2:5000');
+  });
+
+  it('strips an explicit broker websocket port from the host', () => {
+    expect(buildServerBaseUrl('192.168.1.15:8083')).toBe('http://192.168.1.15:5000');
+  });
+
+  it('strips scheme and path if a full URL is pasted', () => {
+    expect(buildServerBaseUrl('http://192.168.1.15:9000/api')).toBe('http://192.168.1.15:5000');
+    // The REST server is plain HTTP on the LAN (Config.WEB_HOST/WEB_PORT).
+    expect(buildServerBaseUrl('https://broker.lan/mqtt')).toBe('http://broker.lan:5000');
+  });
+
+  it('falls back to loopback for empty input', () => {
+    expect(buildServerBaseUrl('')).toBe('http://127.0.0.1:5000');
+    expect(buildServerBaseUrl('   ')).toBe('http://127.0.0.1:5000');
+  });
+
+  it('supports a custom port', () => {
+    expect(buildServerBaseUrl('192.168.1.15', 8080)).toBe('http://192.168.1.15:8080');
+  });
+});
+
+describe('ServerApiClient — logs', () => {
+  it('fetchLogs builds /api/logs with query parameters', async () => {
+    const { fetchFn, calls } = makeFetch(() => jsonResponse([{ device: 'LIGHT', action: 'ON' }]));
+    const client = new ServerApiClient({ baseUrl: 'http://192.168.1.15:5000', fetchFn });
+
+    const logs = await client.fetchLogs({ device: 'LIGHT', limit: 150, offset: 0 });
+
+    expect(calls[0].input).toBe(
+      'http://192.168.1.15:5000/api/logs?device=LIGHT&limit=150&offset=0'
+    );
+    expect(calls[0].init?.method).toBe('GET');
+    expect(logs).toEqual([{ device: 'LIGHT', action: 'ON' }]);
+  });
+
+  it('fetchLogs omits empty query when no params are given', async () => {
+    const { fetchFn, calls } = makeFetch(() => jsonResponse([]));
+    const client = new ServerApiClient({ baseUrl: 'http://h:5000', fetchFn });
+
+    await client.fetchLogs();
+
+    expect(calls[0].input).toBe('http://h:5000/api/logs');
+  });
+
+  it('clearServerLogs posts to /api/clear', async () => {
+    const { fetchFn, calls } = makeFetch(() => jsonResponse({ status: 'ok' }));
+    const client = new ServerApiClient({ baseUrl: 'http://h:5000', fetchFn });
+
+    const result = await client.clearServerLogs();
+
+    expect(calls[0].input).toBe('http://h:5000/api/clear');
+    expect(calls[0].init?.method).toBe('POST');
+    expect(result.status).toBe('ok');
+  });
+});
+
+describe('ServerApiClient — rules CRUD', () => {
+  it('listRules returns the server array', async () => {
+    const { fetchFn, calls } = makeFetch(() => jsonResponse([SAMPLE_RULE]));
+    const client = new ServerApiClient({ baseUrl: 'http://h:5000', fetchFn });
+
+    const rules = await client.listRules();
+
+    expect(calls[0].input).toBe('http://h:5000/api/rules');
+    expect(rules).toHaveLength(1);
+    expect(rules[0].name).toBe('Motion light');
+  });
+
+  it('createRule posts the rule payload as JSON', async () => {
+    const { fetchFn, calls } = makeFetch(() =>
+      jsonResponse({ status: 'ok', rule: SAMPLE_RULE }, 201)
+    );
+    const client = new ServerApiClient({ baseUrl: 'http://h:5000', fetchFn });
+
+    const result = await client.createRule({
+      name: 'Motion light',
+      enabled: true,
+      match: { device: 'MOTION_SENSOR', id: null },
+      conditions: [{ field: 'action', operator: 'eq', value: 'MOTION_DETECTED' }],
+      actions: [{ type: 'command', device: 'LIGHT', id: 1, action: 'ON' }],
+    });
+
+    expect(calls[0].input).toBe('http://h:5000/api/rules');
+    expect(calls[0].init?.method).toBe('POST');
+    expect(JSON.parse(String(calls[0].init?.body)).name).toBe('Motion light');
+    expect(result.rule.id).toBe('abc123');
+  });
+
+  it('updateRule, toggleRule and deleteRule target the encoded rule id', async () => {
+    const { fetchFn, calls } = makeFetch(() => jsonResponse({ status: 'ok', rule: SAMPLE_RULE }));
+    const client = new ServerApiClient({ baseUrl: 'http://h:5000', fetchFn });
+
+    await client.updateRule('abc123', { enabled: false });
+    await client.toggleRule('abc123');
+    await client.deleteRule('abc 123');
+
+    expect(calls[0].input).toBe('http://h:5000/api/rules/abc123');
+    expect(calls[0].init?.method).toBe('PUT');
+    expect(calls[1].input).toBe('http://h:5000/api/rules/abc123/toggle');
+    expect(calls[1].init?.method).toBe('POST');
+    expect(calls[2].input).toBe('http://h:5000/api/rules/abc%20123');
+    expect(calls[2].init?.method).toBe('DELETE');
+  });
+});
+
+describe('ServerApiClient — RFID CRUD', () => {
+  it('listRfidCards returns RfidCardView array', async () => {
+    const cards = [
+      {
+        uid: 'C44E0307',
+        cardName: 'Master Card',
+        isActive: true,
+        registeredAt: '2026-01-01T00:00:00+00:00',
+      },
+    ];
+    const { fetchFn, calls } = makeFetch(() => jsonResponse(cards));
+    const client = new ServerApiClient({ baseUrl: 'http://h:5000', fetchFn });
+
+    const result = await client.listRfidCards();
+
+    expect(calls[0].input).toBe('http://h:5000/api/rfid');
+    expect(result).toEqual(cards);
+  });
+
+  it('addRfidCard posts the card payload', async () => {
+    const card = { uid: 'C44E0307', cardName: 'Master Card', isActive: true, registeredAt: 'x' };
+    const { fetchFn, calls } = makeFetch(() => jsonResponse({ status: 'ok', card }, 201));
+    const client = new ServerApiClient({ baseUrl: 'http://h:5000', fetchFn });
+
+    const result = await client.addRfidCard({ uid: 'c4 4e 03 07', cardName: 'Master Card' });
+
+    expect(calls[0].init?.method).toBe('POST');
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({
+      uid: 'c4 4e 03 07',
+      cardName: 'Master Card',
+    });
+    expect(result.card.uid).toBe('C44E0307');
+  });
+
+  it('updateRfidCard and deleteRfidCard target the encoded uid', async () => {
+    const card = { uid: 'C44E0307', cardName: 'Master', isActive: false, registeredAt: 'x' };
+    const { fetchFn, calls } = makeFetch(() => jsonResponse({ status: 'ok', card }));
+    const client = new ServerApiClient({ baseUrl: 'http://h:5000', fetchFn });
+
+    await client.updateRfidCard('C44E0307', { isActive: false });
+    await client.deleteRfidCard('C4:4E:03:07');
+
+    expect(calls[0].input).toBe('http://h:5000/api/rfid/C44E0307');
+    expect(calls[0].init?.method).toBe('PUT');
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({ isActive: false });
+    expect(calls[1].input).toBe('http://h:5000/api/rfid/C4%3A4E%3A03%3A07');
+    expect(calls[1].init?.method).toBe('DELETE');
+  });
+});
+
+describe('ServerApiClient — error propagation', () => {
+  it('throws ServerApiError with the server message and status', async () => {
+    const { fetchFn } = makeFetch(() =>
+      jsonResponse({ status: 'error', message: 'Card with UID C44E0307 already exists' }, 409)
+    );
+    const client = new ServerApiClient({ baseUrl: 'http://h:5000', fetchFn });
+
+    await expect(client.addRfidCard({ uid: 'C44E0307', cardName: 'Dup' })).rejects.toMatchObject({
+      name: 'ServerApiError',
+      status: 409,
+      message: 'Card with UID C44E0307 already exists',
+    });
+  });
+
+  it('falls back to a generic message when the body is not JSON', async () => {
+    const { fetchFn } = makeFetch(
+      () =>
+        ({
+          ok: false,
+          status: 502,
+          text: async () => '<html>Bad Gateway</html>',
+        }) as unknown as Response
+    );
+    const client = new ServerApiClient({ baseUrl: 'http://h:5000', fetchFn });
+
+    const error = await client.listRules().catch((e) => e);
+    expect(error).toBeInstanceOf(ServerApiError);
+    expect(error.status).toBe(502);
+    expect(error.message).toContain('502');
+  });
+
+  it('maps the plain {"error": "..."} shape used by 404 routes', async () => {
+    const { fetchFn } = makeFetch(() => jsonResponse({ error: 'Not Found' }, 404));
+    const client = new ServerApiClient({ baseUrl: 'http://h:5000', fetchFn });
+
+    await expect(client.listRfidCards()).rejects.toMatchObject({
+      status: 404,
+      message: 'Not Found',
+    });
+  });
+
+  it('wraps network failures (server unreachable)', async () => {
+    const { fetchFn } = makeFetch(() => {
+      throw new TypeError('fetch failed');
+    });
+    const client = new ServerApiClient({ baseUrl: 'http://h:5000', fetchFn });
+
+    await expect(client.listRules()).rejects.toMatchObject({
+      name: 'ServerApiError',
+      message: 'fetch failed',
+    });
+  });
+
+  it('surfaces timeout as ServerApiError when the request is aborted', async () => {
+    const fetchFn = vi.fn(
+      (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          const signal = init?.signal;
+          if (signal) {
+            signal.addEventListener('abort', () => {
+              const abortError = new Error('The operation was aborted');
+              abortError.name = 'AbortError';
+              reject(abortError);
+            });
+          }
+        })
+    );
+    const client = new ServerApiClient({ baseUrl: 'http://h:5000', timeoutMs: 25, fetchFn });
+
+    await expect(client.listRules()).rejects.toMatchObject({
+      name: 'ServerApiError',
+      message: expect.stringContaining('timed out'),
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ServerApiClient — construction', () => {
+  it('rejects an empty baseUrl', () => {
+    expect(() => new ServerApiClient({ baseUrl: '' })).toThrow(ServerApiError);
+  });
+
+  it('strips trailing slashes from the baseUrl', async () => {
+    const { fetchFn, calls } = makeFetch(() => jsonResponse([]));
+    const client = new ServerApiClient({ baseUrl: 'http://h:5000///', fetchFn });
+
+    await client.listRules();
+
+    expect(calls[0].input).toBe('http://h:5000/api/rules');
+  });
+});

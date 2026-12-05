@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   View,
   Text,
@@ -16,6 +16,8 @@ import { useI18n } from '../context/I18nContext';
 import { AppIcons } from '../components/common/AppIcons';
 import { LiveStatusDot } from '../components/common/LiveStatusDot';
 import { radius, spacing } from '@repo/design-tokens';
+import { RfidCardView } from '@repo/contracts';
+import { ServerApiClient, ServerApiError } from '../services/serverApiClient';
 
 const STORAGE_NOTIF_PREFIX = 'SMARTHOME_NOTIF_CFG_';
 const STORAGE_GUIDE_KEY = 'esp32_guide_dismissed';
@@ -105,6 +107,122 @@ export const SettingsScreen: React.FC = () => {
   const handleSaveAndConnect = () => {
     const parsedPort = parseInt(port, 10) || 8083;
     connect(host.trim(), parsedPort, path.trim());
+  };
+
+  // ------------------------------------------------------------------
+  // Dynamic RFID Whitelist (synced with the Web /rules page via /api/rfid)
+  // ------------------------------------------------------------------
+  const [rfidCards, setRfidCards] = useState<RfidCardView[]>([]);
+  const [rfidLoading, setRfidLoading] = useState(true);
+  const [rfidError, setRfidError] = useState<string | null>(null);
+  const [rfidSubmitting, setRfidSubmitting] = useState(false);
+  const [rfidUid, setRfidUid] = useState('');
+  const [rfidCardName, setRfidCardName] = useState('');
+  const [rfidOwnerName, setRfidOwnerName] = useState('');
+  const [rfidFormError, setRfidFormError] = useState<string | null>(null);
+
+  const serverHost = brokerConfig.host;
+  const rfidClientRef = useRef<ServerApiClient | null>(null);
+  useEffect(() => {
+    rfidClientRef.current = new ServerApiClient({
+      baseUrl: `http://${(serverHost || '127.0.0.1').trim()}:5000`,
+    });
+  }, [serverHost]);
+
+  const loadRfidCards = useCallback(async () => {
+    setRfidLoading(true);
+    setRfidError(null);
+    try {
+      const cards = await rfidClientRef.current?.listRfidCards();
+      setRfidCards(cards ?? []);
+    } catch (error) {
+      setRfidCards([]);
+      // Network failures (no HTTP status) show the translated notice; HTTP
+      // errors show the server-provided message.
+      setRfidError(
+        error instanceof ServerApiError && error.status !== undefined
+          ? error.message
+          : t('wlLoadError')
+      );
+    } finally {
+      setRfidLoading(false);
+    }
+  }, [t]);
+
+  // Re-fetch whenever the broker host changes (new server :5000 target).
+  useEffect(() => {
+    loadRfidCards();
+  }, [loadRfidCards, serverHost]);
+
+  const handleAddRfidCard = async () => {
+    setRfidFormError(null);
+    const uid = rfidUid.trim();
+    const cardName = rfidCardName.trim();
+    const ownerName = rfidOwnerName.trim();
+    if (!uid) {
+      setRfidFormError(`${t('wlUidLabel').replace(':', '')} — required`);
+      return;
+    }
+    if (!cardName) {
+      setRfidFormError(`${t('wlCardNameLabel').replace(':', '')} — required`);
+      return;
+    }
+
+    setRfidSubmitting(true);
+    try {
+      await rfidClientRef.current?.addRfidCard({
+        uid,
+        cardName,
+        ownerName: ownerName || undefined,
+        isActive: true,
+      });
+      setRfidUid('');
+      setRfidCardName('');
+      setRfidOwnerName('');
+      await loadRfidCards();
+    } catch (error) {
+      // Server validation errors (invalid hex, duplicate 409) surface inline;
+      // network failures show the translated notice.
+      setRfidFormError(
+        error instanceof ServerApiError && error.status !== undefined
+          ? error.message
+          : t('wlLoadError')
+      );
+    } finally {
+      setRfidSubmitting(false);
+    }
+  };
+
+  const handleToggleRfidCard = async (card: RfidCardView) => {
+    setRfidError(null);
+    try {
+      const result = await rfidClientRef.current?.updateRfidCard(card.uid, {
+        isActive: !card.isActive,
+      });
+      if (result?.card) {
+        setRfidCards((prev) => prev.map((c) => (c.uid === card.uid ? result.card : c)));
+      }
+    } catch (error) {
+      setRfidError(
+        error instanceof ServerApiError && error.status !== undefined
+          ? error.message
+          : t('wlLoadError')
+      );
+    }
+  };
+
+  const handleDeleteRfidCard = async (card: RfidCardView) => {
+    setRfidError(null);
+    try {
+      await rfidClientRef.current?.deleteRfidCard(card.uid);
+      setRfidCards((prev) => prev.filter((c) => c.uid !== card.uid));
+    } catch (error) {
+      setRfidError(
+        error instanceof ServerApiError && error.status !== undefined
+          ? error.message
+          : t('wlLoadError')
+      );
+    }
   };
 
   return (
@@ -397,7 +515,7 @@ export const SettingsScreen: React.FC = () => {
           </View>
         </View>
 
-        {/* Section 4: Authorized RFID Whitelist */}
+        {/* Section 4: Authorized RFID Whitelist (dynamic, synced with Web /rules) */}
         <View
           style={[
             styles.sectionCard,
@@ -407,34 +525,180 @@ export const SettingsScreen: React.FC = () => {
             },
           ]}
         >
-          <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>
-            {t('whitelistHeader')}
+          <View style={styles.whitelistHeaderRow}>
+            <View style={styles.whitelistHeaderText}>
+              <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>
+                {t('whitelistHeader')}
+              </Text>
+              <Text style={[styles.toggleSub, { color: theme.textSecondary, marginTop: 2 }]}>
+                {t('whitelistDesc')}
+              </Text>
+            </View>
+            <TouchableOpacity
+              style={[
+                styles.whitelistRefreshBtn,
+                {
+                  backgroundColor: isDarkMode ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.04)',
+                },
+              ]}
+              onPress={loadRfidCards}
+              disabled={rfidLoading}
+              activeOpacity={0.7}
+            >
+              <AppIcons.Refresh size={14} color="#2563EB" />
+            </TouchableOpacity>
+          </View>
+
+          <Text style={[styles.whitelistSyncHint, { color: theme.textMuted }]}>
+            {t('wlSyncedHint')}
           </Text>
+
+          {rfidError && (
+            <View style={[styles.rfidNoticeBox, { borderColor: 'rgba(239, 68, 68, 0.4)' }]}>
+              <AppIcons.AlertCircle size={15} color="#EF4444" />
+              <Text style={[styles.rfidNoticeText, { color: theme.textPrimary }]}>{rfidError}</Text>
+            </View>
+          )}
+
+          {rfidLoading ? (
+            <Text style={[styles.whitelistSyncHint, { color: theme.textSecondary }]}>...</Text>
+          ) : rfidCards.length === 0 && !rfidError ? (
+            <Text style={[styles.whitelistSyncHint, { color: theme.textSecondary }]}>
+              {t('wlEmpty')}
+            </Text>
+          ) : (
+            rfidCards.map((card) => (
+              <View key={card.uid} style={styles.whitelistItem}>
+                <AppIcons.RfidCard size={20} color={card.isActive ? '#10B981' : '#919294'} />
+                <View style={styles.whitelistInfo}>
+                  <Text
+                    style={[styles.whitelistLabel, { color: theme.textPrimary }]}
+                    numberOfLines={1}
+                  >
+                    {card.cardName}
+                    {card.ownerName ? ` — ${card.ownerName}` : ''}
+                  </Text>
+                  <Text
+                    style={[styles.whitelistUid, { color: card.isActive ? '#10B981' : '#9CA3AF' }]}
+                  >
+                    {card.uid} · {card.isActive ? t('wlActiveLabel') : t('wlInactiveLabel')}
+                  </Text>
+                </View>
+                <Switch
+                  value={card.isActive}
+                  onValueChange={() => handleToggleRfidCard(card)}
+                  testID={`rfid-switch-${card.uid}`}
+                  thumbColor={card.isActive ? '#10B981' : '#9CA3AF'}
+                />
+                <TouchableOpacity
+                  style={styles.rfidDeleteBtn}
+                  onPress={() => handleDeleteRfidCard(card)}
+                  testID={`rfid-delete-${card.uid}`}
+                  activeOpacity={0.7}
+                >
+                  <AppIcons.Close size={13} color="#EF4444" />
+                </TouchableOpacity>
+              </View>
+            ))
+          )}
+
+          {/* Add-card form (UID + Card Name + optional Owner Name) */}
           <Text
-            style={[styles.toggleSub, { color: theme.textSecondary, marginBottom: spacing.md }]}
+            style={[styles.groupSubtitle, { color: theme.textSecondary, marginTop: spacing.md }]}
           >
-            {t('whitelistDesc')}
+            {t('wlAddTitle')}
           </Text>
-
-          <View style={styles.whitelistItem}>
-            <AppIcons.RfidCard size={20} color="#ccd0ce" />
-            <View style={styles.whitelistInfo}>
-              <Text style={[styles.whitelistLabel, { color: theme.textPrimary }]}>
-                {t('wlMasterLabel')}
+          <View style={styles.rowForm}>
+            <View style={[styles.formGroup, { flex: 1 }]}>
+              <Text style={[styles.inputLabel, { color: theme.textSecondary }]}>
+                {t('wlUidLabel')}
               </Text>
-              <Text style={styles.whitelistUid}>F3 44 2E 12 (Admin Root)</Text>
+              <TextInput
+                style={[
+                  styles.textInput,
+                  {
+                    backgroundColor: isDarkMode ? 'rgba(0,0,0,0.3)' : '#F9FAFB',
+                    color: theme.textPrimary,
+                    borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.1)' : '#E5E7EB',
+                  },
+                ]}
+                value={rfidUid}
+                onChangeText={setRfidUid}
+                placeholder="C4 4E 03 07"
+                placeholderTextColor={theme.textMuted}
+                autoCapitalize="characters"
+                autoCorrect={false}
+              />
+            </View>
+          </View>
+          <View style={styles.rowForm}>
+            <View style={[styles.formGroup, { flex: 1 }]}>
+              <Text style={[styles.inputLabel, { color: theme.textSecondary }]}>
+                {t('wlCardNameLabel')}
+              </Text>
+              <TextInput
+                style={[
+                  styles.textInput,
+                  {
+                    backgroundColor: isDarkMode ? 'rgba(0,0,0,0.3)' : '#F9FAFB',
+                    color: theme.textPrimary,
+                    borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.1)' : '#E5E7EB',
+                  },
+                ]}
+                value={rfidCardName}
+                onChangeText={setRfidCardName}
+                placeholder="Master Card"
+                placeholderTextColor={theme.textMuted}
+              />
+            </View>
+            <View style={[styles.formGroup, { flex: 1 }]}>
+              <Text style={[styles.inputLabel, { color: theme.textSecondary }]}>
+                {t('wlOwnerLabel')}
+              </Text>
+              <TextInput
+                style={[
+                  styles.textInput,
+                  {
+                    backgroundColor: isDarkMode ? 'rgba(0,0,0,0.3)' : '#F9FAFB',
+                    color: theme.textPrimary,
+                    borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.1)' : '#E5E7EB',
+                  },
+                ]}
+                value={rfidOwnerName}
+                onChangeText={setRfidOwnerName}
+                placeholder="Admin"
+                placeholderTextColor={theme.textMuted}
+              />
             </View>
           </View>
 
-          <View style={styles.whitelistItem}>
-            <AppIcons.RfidCard size={20} color="#919294" />
-            <View style={styles.whitelistInfo}>
-              <Text style={[styles.whitelistLabel, { color: theme.textPrimary }]}>
-                {t('wlMemberLabel')}
+          {rfidFormError && (
+            <View style={[styles.rfidNoticeBox, { borderColor: 'rgba(239, 68, 68, 0.4)' }]}>
+              <AppIcons.AlertCircle size={15} color="#EF4444" />
+              <Text style={[styles.rfidNoticeText, { color: theme.textPrimary }]}>
+                {rfidFormError}
               </Text>
-              <Text style={styles.whitelistUid}>A1 B2 C3 D4 (Family Member)</Text>
             </View>
-          </View>
+          )}
+
+          <TouchableOpacity
+            style={[
+              styles.primaryBtn,
+              {
+                backgroundColor: isDarkMode ? '#FFFFFF' : '#111216',
+                borderColor: isDarkMode ? '#FFFFFF' : '#111216',
+                marginTop: spacing.sm,
+              },
+            ]}
+            onPress={handleAddRfidCard}
+            disabled={rfidSubmitting}
+            activeOpacity={0.8}
+          >
+            <AppIcons.RfidCard size={16} color={isDarkMode ? '#111216' : '#FFFFFF'} />
+            <Text style={[styles.primaryBtnText, { color: isDarkMode ? '#111216' : '#FFFFFF' }]}>
+              {t('wlAddBtn')}
+            </Text>
+          </TouchableOpacity>
         </View>
       </ScrollView>
     </View>
@@ -619,6 +883,50 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
     paddingVertical: 8,
+  },
+  whitelistHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  whitelistHeaderText: {
+    flex: 1,
+  },
+  whitelistRefreshBtn: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: 30,
+    height: 30,
+    borderRadius: radius.sm,
+  },
+  whitelistSyncHint: {
+    fontSize: 11,
+    marginTop: 2,
+    marginBottom: spacing.xs,
+  },
+  rfidNoticeBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: spacing.sm,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    marginTop: spacing.xs,
+  },
+  rfidNoticeText: {
+    flex: 1,
+    fontSize: 11,
+    lineHeight: 16,
+    fontWeight: '600',
+  },
+  rfidDeleteBtn: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: 28,
+    height: 28,
+    borderRadius: radius.sm,
+    backgroundColor: 'rgba(239, 68, 68, 0.08)',
   },
   whitelistInfo: {
     flex: 1,

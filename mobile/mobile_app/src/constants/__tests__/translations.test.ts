@@ -56,4 +56,43 @@ describe('Internationalization Dictionary Parity & Formatter', () => {
     expect(translations.vi.quickActionLightsOffDesc).toContain('GPIO 4');
     expect(translations.en.quickActionLightsOffDesc).toContain('GPIO 4');
   });
+
+  it('should provide bilingual keys for the Rules tab and RFID whitelist controls', () => {
+    const newKeys = [
+      'navRules',
+      'rulesTitle',
+      'rulesSubtitle',
+      'rulesEmptyTitle',
+      'rulesEmptySub',
+      'btnAddRule',
+      'btnCreateRule',
+      'btnDeleteRule',
+      'ruleTriggerCount',
+      'rulesOfflineNotice',
+      'wlAddTitle',
+      'wlUidLabel',
+      'wlCardNameLabel',
+      'wlOwnerLabel',
+      'wlAddBtn',
+      'wlEmpty',
+      'wlActiveLabel',
+      'wlInactiveLabel',
+      'wlLoadError',
+      'wlSyncedHint',
+      'logCountSyncedLabel',
+      'btnRefreshHistory',
+      'LOG_RULE_FIRED',
+      'LOG_SERVER_EVENT',
+    ] as const;
+
+    for (const key of newKeys) {
+      expect(translations.vi[key]).toBeDefined();
+      expect(translations.en[key]).toBeDefined();
+    }
+
+    expect(translations.vi.navRules).toBe('Quy Tắc');
+    expect(translations.en.navRules).toBe('Rules');
+    expect(translations.vi.wlAddBtn).toBe('Thêm thẻ');
+    expect(translations.en.wlAddBtn).toBe('Add Card');
+  });
 });

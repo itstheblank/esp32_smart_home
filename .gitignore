@@ -59,6 +59,10 @@ mobile/mobile_app/.claude/
 # startup; persists only on the host, never tracked in git)
 server/data/rules.json
 
+# Runtime-generated RFID whitelist (seeded from rfid_cards.example.json at
+# container startup; persists only on the host, never tracked in git)
+server/data/rfid_cards.json
+
 # SQLite event history database and WAL sidecars (runtime-generated)
 server/data/*.db
 server/data/*.db-wal
