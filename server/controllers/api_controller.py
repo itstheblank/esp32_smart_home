@@ -15,6 +15,22 @@ if TYPE_CHECKING:
     from services.rule_engine import RuleEngine
 
 MAX_REQUEST_BODY_BYTES = 65536
+# Upper bound for /api/logs pagination parameters: SQLite INTEGER bindings
+# only support [-2**63, 2**63 - 1]; wider ints raise OverflowError.
+MAX_INT64 = 2**63 - 1
+
+
+def _parse_query_int(raw: str) -> int:
+    """Strictly parses a non-negative integer from a query parameter.
+
+    Python's int() is lenient: it accepts non-ASCII digits ('١٢٣'), digit
+    group separators ('1_000') and explicit signs ('+1', '-1'). Restrict to
+    plain ASCII digits so only the caller's explicit range checks decide
+    what is valid, keeping bad input on HTTP 400 instead of HTTP 500.
+    """
+    if not (raw.isascii() and raw.isdigit()):
+        raise ValueError(f"not a plain non-negative integer: {raw!r}")
+    return int(raw)
 
 
 class ApiController(BaseHTTPRequestHandler):
@@ -99,7 +115,7 @@ class ApiController(BaseHTTPRequestHandler):
             limit_raw = query.get("limit", [None])[0]
             if limit_raw is not None and limit_raw != "":
                 try:
-                    limit = int(limit_raw)
+                    limit = _parse_query_int(limit_raw)
                 except ValueError:
                     self._send_json(
                         400,
@@ -114,12 +130,19 @@ class ApiController(BaseHTTPRequestHandler):
                         send_body=send_body,
                     )
                     return
+                if limit > MAX_INT64:
+                    self._send_json(
+                        400,
+                        {"status": "error", "message": f"Invalid 'limit' parameter: must not exceed {MAX_INT64}"},
+                        send_body=send_body,
+                    )
+                    return
 
             offset = 0
             offset_raw = query.get("offset", [None])[0]
             if offset_raw is not None and offset_raw != "":
                 try:
-                    offset = int(offset_raw)
+                    offset = _parse_query_int(offset_raw)
                 except ValueError:
                     self._send_json(
                         400,
@@ -127,10 +150,10 @@ class ApiController(BaseHTTPRequestHandler):
                         send_body=send_body,
                     )
                     return
-                if offset < 0:
+                if offset > MAX_INT64:
                     self._send_json(
                         400,
-                        {"status": "error", "message": "Invalid 'offset' parameter: must be a non-negative integer"},
+                        {"status": "error", "message": f"Invalid 'offset' parameter: must not exceed {MAX_INT64}"},
                         send_body=send_body,
                     )
                     return

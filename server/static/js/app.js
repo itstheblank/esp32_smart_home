@@ -1,3 +1,7 @@
+// Keep in sync with MAX_LOG_HISTORY in server/config.py: caps the initial
+// dashboard fetch so a full SQLite history (10k+ rows) is never re-rendered.
+const INITIAL_LOG_LIMIT = 300;
+
 let logs = [];
 
 function esc(str) {
@@ -170,7 +174,7 @@ window.onload = async () => {
   setInterval(refreshInfo, 5000);
 
   try {
-    const res = await fetch("/api/logs");
+    const res = await fetch(`/api/logs?limit=${INITIAL_LOG_LIMIT}`);
     if (res.ok) {
       const data = await res.json();
       if (Array.isArray(data)) {

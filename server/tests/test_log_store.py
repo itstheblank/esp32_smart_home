@@ -101,6 +101,42 @@ class TestGetLogs:
         assert len(store.get_logs()) == 1
 
 
+class TestInMemoryPaginationGuards:
+    """Negative pagination bounds must not wrap around Python slicing."""
+
+    @staticmethod
+    def _ts_entry(dev_id, ts):
+        entry = _entry(dev_id=dev_id)
+        entry["ts"] = ts
+        return entry
+
+    def test_negative_offset_does_not_wrap(self):
+        """offset=-1 must skip nothing, not return only the newest row."""
+        store = LogStore(max_history=10)
+        for i in range(4):
+            store.add_log(self._ts_entry(i, 1000.0 + i))
+        assert [e["id"] for e in store.get_logs(offset=-1)] == [3, 2, 1, 0]
+        assert [e["id"] for e in store.get_logs(offset=-3, limit=2)] == [3, 2]
+
+    def test_negative_limit_does_not_trim_newest(self):
+        """limit=-1 means 'no limit' (SQLite-path semantics), not 'drop the newest row'."""
+        store = LogStore(max_history=10)
+        for i in range(4):
+            store.add_log(self._ts_entry(i, 1000.0 + i))
+        assert [e["id"] for e in store.get_logs(limit=-1)] == [3, 2, 1, 0]
+
+    def test_get_logs_tolerates_non_dict_entries(self):
+        """Non-dict history entries must degrade cleanly instead of raising."""
+        store = LogStore(max_history=10)
+        store.add_log("garbage")  # non-dict entry lands in _history
+        store.add_log(self._ts_entry(1, 1000.0))
+
+        assert len(store.get_logs()) == 2
+        assert [e["id"] for e in store.get_logs(device="LIGHT")] == [1]
+        assert [e["id"] for e in store.get_logs(since=999.0)] == [1]
+        assert [e["id"] for e in store.get_logs(limit=1)] == [1]
+
+
 class TestClear:
     def test_clear_empties_history(self):
         store = LogStore()

@@ -9,6 +9,7 @@ dirtied. The server is shut down cleanly in fixture teardown.
 import json
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import HTTPServer
 from socketserver import ThreadingMixIn
@@ -177,6 +178,56 @@ class TestApiLogs:
             status, _, body = _request(api["base"], f"/api/logs?limit={bad}")
             assert status == 400
             assert "limit" in json.loads(body)["message"]
+
+    def test_logs_oversized_limit_rejected(self, api):
+        """limit beyond SQLite's INTEGER range must be 400, never OverflowError."""
+        for bad in (str(2**63), str(10**30), str(2**100)):
+            status, _, body = _request(api["base"], f"/api/logs?limit={bad}")
+            assert status == 400
+            payload = json.loads(body)
+            assert payload["status"] == "error"
+            assert "limit" in payload["message"]
+
+    def test_logs_oversized_offset_rejected(self, api):
+        for bad in (str(2**63), str(10**30), str(2**100)):
+            status, _, body = _request(api["base"], f"/api/logs?offset={bad}")
+            assert status == 400
+            payload = json.loads(body)
+            assert payload["status"] == "error"
+            assert "offset" in payload["message"]
+
+    def test_logs_int_parsing_tricks_rejected(self, api):
+        """Python int() leniency must not leak through: separators, signs, non-ASCII digits."""
+        # Digit separators ('1_000' == 1000 via int()).
+        status, _, body = _request(api["base"], "/api/logs?limit=1_000")
+        assert status == 400
+        assert "limit" in json.loads(body)["message"]
+
+        status, _, _ = _request(api["base"], "/api/logs?offset=1_0")
+        assert status == 400
+
+        # Explicit signs ('+5' parses, '-1' must be a 400 either way).
+        status, _, _ = _request(api["base"], "/api/logs?limit=%2B5")
+        assert status == 400
+
+        # Non-ASCII digits ('١٢٣' == 123 via int()), percent-encoded in the URL.
+        status, _, _ = _request(api["base"], f"/api/logs?limit={urllib.parse.quote('١٢٣')}")
+        assert status == 400
+
+    def test_logs_max_int64_bounds_still_served(self, api):
+        """2**63 - 1 is the largest valid bound: valid input must keep working."""
+        store = api["log_store"]
+        store.clear()
+        for i in range(3):
+            store.add_log(_entry(device="LIGHT", dev_id=i))
+
+        status, _, body = _request(api["base"], f"/api/logs?limit={2**63 - 1}")
+        assert status == 200
+        assert [entry["id"] for entry in json.loads(body)] == [2, 1, 0]
+
+        status, _, body = _request(api["base"], f"/api/logs?offset={2**63 - 1}")
+        assert status == 200
+        assert json.loads(body) == []
 
     def test_logs_offset_paginates_in_memory(self, api):
         store = api["log_store"]

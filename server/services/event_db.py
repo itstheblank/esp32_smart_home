@@ -46,6 +46,10 @@ _CREATE_INDEXES = (
 
 _SELECT_COLUMNS = "id, ts, time_str, topic, device, device_id_json, action, success, data_json, raw"
 
+# SQLite INTEGER binding limit: wider ints raise OverflowError ("Python int
+# too large to convert to SQLite INTEGER").
+_MAX_INT64 = 2**63 - 1
+
 
 def _coerce_text(value: Any) -> str:
     """Coerces an optional entry field to a non-null TEXT value."""
@@ -56,12 +60,37 @@ def _coerce_text(value: Any) -> str:
     return str(value)
 
 
+def _json_safe(value: Any) -> Any:
+    """Returns a copy of `value` with non-finite floats replaced by None.
+
+    NaN/Infinity are not valid JSON (RFC 8259) and would poison strict
+    consumers (browsers, jq, SQLite json1); null keeps the rest of the
+    payload intact.
+    """
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {key: _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    return value
+
+
 def _dump_json(value: Any, fallback: Any) -> str:
-    """Serializes `value` to JSON, falling back cleanly on non-serializable data."""
+    """Serializes `value` to strict JSON, degrading cleanly instead of
+    writing non-standard NaN/Infinity tokens or unparseable data.
+
+    Non-finite floats are sanitized to null; non-serializable objects fall
+    back to `fallback` (always a JSON-native value such as "" or {}).
+    """
     try:
-        return json.dumps(value)
+        return json.dumps(value, allow_nan=False)
     except (TypeError, ValueError):
-        return json.dumps(fallback)
+        pass
+    try:
+        return json.dumps(_json_safe(value), allow_nan=False)
+    except (TypeError, ValueError):
+        return json.dumps(fallback, allow_nan=False)
 
 
 def _load_json(text: str, fallback: Any) -> Any:
@@ -240,9 +269,30 @@ class EventDatabase:
           newest rows (`LIMIT -1 OFFSET ?` when only offset is given).
         - Ordered by `ts DESC, id DESC` so out-of-order timestamps still read
           chronologically and equal timestamps break ties newest-first.
+
+        Bounds are clamped defensively: sqlite3 raises OverflowError when
+        binding integers outside [-2**63, 2**63 - 1], so oversized limits
+        degrade to "no limit", oversized offsets to the largest bindable
+        value (which still skips past every row), and unusable values to
+        safe defaults.
         """
-        if offset is None or offset < 0:
+        if limit is not None:
+            try:
+                limit = int(limit)
+            except (TypeError, ValueError, OverflowError):
+                limit = None
+            else:
+                if limit > _MAX_INT64:
+                    limit = None
+
+        try:
+            offset = int(offset)
+        except (TypeError, ValueError, OverflowError):
             offset = 0
+        if offset < 0:
+            offset = 0
+        elif offset > _MAX_INT64:
+            offset = _MAX_INT64
 
         clauses: List[str] = []
         params: List[Any] = []
@@ -255,12 +305,12 @@ class EventDatabase:
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         order = " ORDER BY ts DESC, id DESC"
 
-        if limit is not None and int(limit) > 0:
+        if limit is not None and limit > 0:
             sql = f"SELECT {_SELECT_COLUMNS} FROM events{where}{order} LIMIT ? OFFSET ?"
-            params.extend([int(limit), int(offset)])
+            params.extend([limit, offset])
         elif offset > 0:
             sql = f"SELECT {_SELECT_COLUMNS} FROM events{where}{order} LIMIT -1 OFFSET ?"
-            params.append(int(offset))
+            params.append(offset)
         else:
             sql = f"SELECT {_SELECT_COLUMNS} FROM events{where}{order}"
 

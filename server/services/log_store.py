@@ -8,6 +8,8 @@ from services.event_db import EventDatabase
 
 def _entry_ts(entry: Dict) -> Optional[float]:
     """Returns the entry's numeric `ts` (epoch seconds) or None if absent."""
+    if not isinstance(entry, dict):
+        return None
     ts = entry.get("ts")
     if isinstance(ts, (int, float)) and not isinstance(ts, bool):
         return float(ts)
@@ -40,8 +42,12 @@ class LogStore:
         """Loads up to `max_history` most recent persisted logs into `_history`.
 
         `query_events` returns newest->oldest; `_history` is stored
-        oldest->newest to match in-memory insertion order.
+        oldest->newest to match in-memory insertion order. A non-positive
+        `max_history` skips the preload entirely (querying with limit <= 0
+        would load every row); later reads still serve the DB-backed path.
         """
+        if self.max_history <= 0:
+            return
         try:
             recent = self.event_db.query_events(limit=self.max_history)
         except Exception as e:
@@ -60,8 +66,8 @@ class LogStore:
             except Exception as e:
                 # Persistence must never break live logging / rules / SSE.
                 print(f"Event DB insert failed: {e}")
-                entry = dict(entry)
-                if _entry_ts(entry) is None:
+                entry = dict(entry) if isinstance(entry, dict) else entry
+                if isinstance(entry, dict) and _entry_ts(entry) is None:
                     entry["ts"] = time.time()
 
         with self._lock:
@@ -115,18 +121,28 @@ class LogStore:
 
         With an `EventDatabase` injected, serves the full persistent history
         from SQLite; otherwise filters/paginates the in-memory `_history`
-        (device / since / offset / limit) so behavior is consistent either way.
+        (device / since / offset / limit) so behavior is consistent either
+        way. If the persistent query fails, degrades to the in-memory
+        window so reads never raise.
         """
         if self.event_db is not None:
-            return self.event_db.query_events(
-                device=device, limit=limit, offset=offset, since=since
-            )
+            try:
+                return self.event_db.query_events(
+                    device=device, limit=limit, offset=offset, since=since
+                )
+            except Exception as e:
+                # Degrade to the in-memory window rather than failing the
+                # request when the persistent store is unavailable.
+                print(f"Event DB query failed: {e}")
 
         with self._lock:
             logs = list(self._history)
 
         if device and device != "ALL":
-            logs = [entry for entry in logs if entry.get("device") == device]
+            logs = [
+                entry for entry in logs
+                if isinstance(entry, dict) and entry.get("device") == device
+            ]
 
         if since is not None:
             logs = [
@@ -139,6 +155,14 @@ class LogStore:
         logs.sort(key=lambda entry: _entry_ts(entry) if _entry_ts(entry) is not None else 0.0)
         logs.reverse()
 
+        # Negative bounds would wrap around Python slicing (e.g. logs[-1:]
+        # returns the newest row instead of skipping); clamp to 0 so the
+        # in-memory path matches the SQLite path's pagination semantics.
+        if offset < 0:
+            offset = 0
+        if limit is not None and limit < 0:
+            limit = 0
+
         if offset:
             logs = logs[offset:]
         if limit:
@@ -149,12 +173,11 @@ class LogStore:
         """Clears all stored history (in-memory and persisted)."""
         with self._lock:
             self._history.clear()
-
-        if self.event_db is not None:
-            try:
-                self.event_db.clear()
-            except Exception as e:
-                print(f"Event DB clear failed: {e}")
+            if self.event_db is not None:
+                try:
+                    self.event_db.clear()
+                except Exception as e:
+                    print(f"Event DB clear failed: {e}")
 
     def subscribe(self) -> queue.Queue:
         """Registers a new SSE client queue."""

@@ -180,6 +180,45 @@ class TestInsertEvent:
         assert by_id[3]["data"] == {}
         assert by_id[4]["data"] == {}
 
+    def test_nan_inf_data_sanitized_to_strict_json(self, db):
+        """NaN/Infinity are invalid JSON (RFC 8259): stored as null, siblings kept."""
+        data = {
+            "temperature": float("nan"),
+            "voltage": float("inf"),
+            "current": float("-inf"),
+            "humidity": 55,
+        }
+        db.insert_event(_entry(dev_id=1, data=data))
+
+        event = db.query_events()[0]
+        assert event["data"] == {
+            "temperature": None,
+            "voltage": None,
+            "current": None,
+            "humidity": 55,
+        }
+
+        # The stored column itself must parse with a strict JSON parser.
+        row = db._conn.execute("SELECT data_json FROM events").fetchone()
+        assert "NaN" not in row[0] and "Infinity" not in row[0]
+
+        def _reject_constant(name):
+            raise ValueError(f"non-standard JSON constant: {name}")
+
+        json.loads(row[0], parse_constant=_reject_constant)  # must not raise
+
+    def test_nan_inf_in_list_and_non_dict_data_sanitized(self, db):
+        db.insert_event(_entry(dev_id=2, data=[1.0, float("nan"), float("inf")]))
+        db.insert_event(_entry(dev_id=3, data=float("nan")))
+
+        by_id = {e["id"]: e for e in db.query_events()}
+        assert by_id[2]["data"] == [1.0, None, None]
+        assert by_id[3]["data"] is None
+
+    def test_non_finite_id_is_sanitized(self, db):
+        db.insert_event({"device": "LIGHT", "id": float("inf"), "action": "ON"})
+        assert db.query_events()[0]["id"] is None
+
     def test_nested_data_dict_roundtrips(self, db):
         data = {"temperature": 22.5, "meta": {"units": "C", "samples": [1, 2, 3]}}
         db.insert_event(_entry(dev_id=5, data=data))
@@ -250,6 +289,31 @@ class TestQueryEvents:
 
         events = db.query_events(device="LIGHT", since=1001.0, limit=1, offset=1)
         assert [e["id"] for e in events] == [2]
+
+    def test_clamps_oversized_limit_and_offset(self, db):
+        """Bindings beyond SQLite's INTEGER range must clamp, never OverflowError."""
+        for i in range(4):
+            db.insert_event(_entry(dev_id=i, ts=1000.0 + i))
+
+        # limit beyond 2**63 - 1 degrades to "no limit".
+        assert [e["id"] for e in db.query_events(limit=2**63)] == [3, 2, 1, 0]
+        # Exactly 2**63 - 1 is bindable and returns everything.
+        assert [e["id"] for e in db.query_events(limit=2**63 - 1)] == [3, 2, 1, 0]
+        # offset beyond 2**63 - 1 clamps to the largest bindable value: skips all.
+        assert db.query_events(offset=2**63) == []
+        assert db.query_events(limit=2, offset=2**63) == []
+        assert db.query_events(limit=2**63, offset=2**63) == []
+
+    def test_tolerates_unusable_bounds(self, db):
+        """Non-numeric / non-finite bounds degrade to safe defaults instead of raising."""
+        for i in range(2):
+            db.insert_event(_entry(dev_id=i, ts=1000.0 + i))
+
+        assert len(db.query_events(limit="abc")) == 2      # ValueError -> no limit
+        assert len(db.query_events(limit=float("inf"))) == 2  # int(inf) overflows -> no limit
+        assert len(db.query_events(offset=float("nan"))) == 2  # ValueError -> offset 0
+        assert len(db.query_events(limit=None, offset=None)) == 2  # TypeError -> defaults
+        assert [e["id"] for e in db.query_events(limit="abc", offset="abc")] == [1, 0]
 
 
 # --------------------------------------------------------------------- #
@@ -445,6 +509,54 @@ class TestLogStoreWithEventDatabase:
         store.add_log(_entry(dev_id=99))
         assert len(store.get_logs()) == 7
 
+    def test_preload_with_zero_max_history_loads_nothing(self, db):
+        """max_history <= 0 must not make the preload pull every persisted row."""
+        for i in range(10):
+            db.insert_event(_entry(dev_id=i, ts=1000.0 + i))
+
+        store = LogStore(max_history=0, event_db=db)
+        assert store._history == []
+        # Public reads still serve the full persistent history via the DB path.
+        assert [e["id"] for e in store.get_logs()] == list(range(9, -1, -1))
+
+    def test_preload_with_negative_max_history_loads_nothing(self, db):
+        for i in range(5):
+            db.insert_event(_entry(dev_id=i, ts=1000.0 + i))
+
+        store = LogStore(max_history=-3, event_db=db)
+        assert store._history == []
+        assert [e["id"] for e in store.get_logs()] == [4, 3, 2, 1, 0]
+
+    def test_get_logs_degrades_to_memory_when_db_query_fails(self, db):
+        """If the persistent query raises, get_logs falls back to the in-memory window."""
+
+        class _ExplodingDb:
+            def query_events(self, **kwargs):
+                raise RuntimeError("db down")
+
+            def insert_event(self, entry):
+                raise RuntimeError("db down")
+
+        store = LogStore(max_history=5, event_db=_ExplodingDb())
+        store.add_log(_entry(dev_id=7))  # insert fails -> in-memory fallback with resolved ts
+
+        logs = store.get_logs()  # query fails -> in-memory fallback
+        assert [e["id"] for e in logs] == [7]
+        assert isinstance(logs[0]["ts"], float)
+
+    def test_clear_survives_db_clear_failure(self, db):
+        class _BrokenClearDb:
+            def query_events(self, **kwargs):
+                return []
+
+            def clear(self):
+                raise RuntimeError("db down")
+
+        store = LogStore(max_history=5, event_db=_BrokenClearDb())
+        store.add_log(_entry(dev_id=1))
+        store.clear()  # must not raise
+        assert store._history == []
+
     def test_backwards_compatible_without_event_db(self):
         store = LogStore(max_history=5)
         entry = _entry(dev_id=7)
@@ -610,6 +722,31 @@ class TestApiLogsWithDatabase:
             payload = json.loads(body)
             assert payload["status"] == "error"
             assert "offset" in payload["message"]
+
+    def test_logs_oversized_bounds_rejected(self, api_with_db):
+        """SQLite binding overflow must surface as HTTP 400, never a 500/traceback."""
+        for bad in (str(2**63), str(10**30)):
+            status, _, body = _request(api_with_db["base"], f"/api/logs?limit={bad}")
+            assert status == 400
+            assert "limit" in json.loads(body)["message"]
+
+            status, _, body = _request(api_with_db["base"], f"/api/logs?offset={bad}")
+            assert status == 400
+            assert "offset" in json.loads(body)["message"]
+
+    def test_logs_max_int64_bounds_served(self, api_with_db):
+        """2**63 - 1 is bindable end-to-end: limit returns all rows, offset skips all."""
+        store = api_with_db["log_store"]
+        for i in range(3):
+            store.add_log(_entry(dev_id=i, ts=1000.0 + i))
+
+        status, _, body = _request(api_with_db["base"], f"/api/logs?limit={2**63 - 1}")
+        assert status == 200
+        assert [e["id"] for e in json.loads(body)] == [2, 1, 0]
+
+        status, _, body = _request(api_with_db["base"], f"/api/logs?offset={2**63 - 1}")
+        assert status == 200
+        assert json.loads(body) == []
 
     def test_logs_invalid_since_rejected(self, api_with_db):
         for bad in ("not-a-timestamp", "2026-13-45T99:99:99", "-5", "nan"):
