@@ -422,17 +422,23 @@ class TestTriggering:
             "conditions": [{"field": "action", "operator": "eq", "value": "ON"}],
             "actions": [{
                 "type": "command", "device": "LIGHT", "id": 1, "action": "ON",
-                "durationSec": 0.3, "offAction": "OFF",
+                "durationSec": 1.0, "offAction": "OFF",
             }],
         })
         engine.handle_log(_entry())
-        time.sleep(0.1)
+        time.sleep(0.15)
         engine.handle_log(_entry())  # re-trigger cancels first pending timer
 
-        deadline = time.time() + 3
+        # Poll generously (loaded CI runners can be slow) until the second
+        # timer fires its revert: 2x ON commands + 1x OFF revert.
+        deadline = time.time() + 10
         while time.time() < deadline and mock_mqtt.send_command.call_count < 3:
-            time.sleep(0.02)
-        time.sleep(0.3)  # ensure no duplicate revert from the first timer
+            time.sleep(0.05)
+        assert mock_mqtt.send_command.call_count >= 3
+
+        # Wait past the full first-timer window (1.0s) plus margin so a
+        # duplicate revert from a failed cancellation would have misfired.
+        time.sleep(1.0 + 0.3)
         revert_calls = [c for c in mock_mqtt.send_command.call_args_list if c.args[2] == "OFF"]
         assert len(revert_calls) == 1
         with engine._lock:
