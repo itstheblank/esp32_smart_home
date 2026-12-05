@@ -80,7 +80,11 @@ def main():
     mqtt_service = MqttService(
         log_store=log_store,
         broker_host=Config.BROKER_HOST,
-        broker_port=Config.BROKER_PORT
+        broker_port=Config.BROKER_PORT,
+        username=Config.MQTT_USERNAME,
+        password=Config.MQTT_PASSWORD,
+        tls_ca_certs=Config.MQTT_TLS_CA,
+        tls_insecure=Config.MQTT_TLS_INSECURE,
     )
     rule_engine = RuleEngine(
         mqtt_service=mqtt_service,
@@ -95,6 +99,9 @@ def main():
     ApiController.mqtt_service = mqtt_service
     ApiController.rule_engine = rule_engine
     ApiController.rfid_store = rfid_store
+    # Task 4: HTTP API protection (empty token = auth disabled, "*" = any origin).
+    ApiController.auth_token = Config.SERVER_AUTH_TOKEN
+    ApiController.cors_allowed_origins = Config.CORS_ALLOWED_ORIGINS
 
     # 3. Evaluate every incoming log against the rules
     log_store.add_listener(rule_engine.handle_log)

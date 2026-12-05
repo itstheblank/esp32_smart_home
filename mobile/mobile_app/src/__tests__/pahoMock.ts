@@ -34,6 +34,8 @@ export interface MockConnectOptions {
   keepAliveInterval?: number;
   cleanSession?: boolean;
   timeout?: number;
+  userName?: string;
+  password?: string;
   onSuccess?: () => void;
   onFailure?: (err: { errorCode: number; errorMessage: string }) => void;
 }

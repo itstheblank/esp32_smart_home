@@ -4,6 +4,66 @@ const INITIAL_LOG_LIMIT = 300;
 
 let logs = [];
 
+// ---------------------------------------------------------------------------
+// Task 4: optional Bearer token for protected write endpoints.
+// The token lives in sessionStorage only ("smarthome_api_token"): it is never
+// logged, never written to localStorage, and never sent when the server runs
+// without SERVER_AUTH_TOKEN (zero-auth deployments behave exactly as before).
+// NOTE: keep this helper block in sync with server/static/js/rules.js.
+// ---------------------------------------------------------------------------
+const API_TOKEN_STORAGE_KEY = "smarthome_api_token";
+
+function getApiToken() {
+  try {
+    return window.sessionStorage.getItem(API_TOKEN_STORAGE_KEY) || "";
+  } catch (e) {
+    return "";
+  }
+}
+
+async function ensureApiToken(forcePrompt) {
+  let token = getApiToken();
+  if (forcePrompt && token) {
+    // The stored token was rejected: drop it and ask for a fresh one.
+    try { window.sessionStorage.removeItem(API_TOKEN_STORAGE_KEY); } catch (e) {}
+    token = "";
+  }
+  if (token) return token;
+  let entered = null;
+  try {
+    entered = window.prompt("This server requires an API token (Bearer):");
+  } catch (e) {
+    return "";
+  }
+  if (entered === null) return "";
+  const trimmed = entered.trim();
+  if (trimmed) {
+    try { window.sessionStorage.setItem(API_TOKEN_STORAGE_KEY, trimmed); } catch (e) {}
+  }
+  return trimmed;
+}
+
+function withAuthHeaders(headers) {
+  const token = getApiToken();
+  if (token) headers["Authorization"] = "Bearer " + token;
+  return headers;
+}
+
+// fetch() wrapper for write requests: attaches the stored Bearer token when
+// present and re-prompts once on HTTP 401 before retrying the request.
+async function fetchWrite(url, options) {
+  options.headers = withAuthHeaders(options.headers || {});
+  let res = await fetch(url, options);
+  if (res.status === 401) {
+    const token = await ensureApiToken(true);
+    if (token) {
+      options.headers["Authorization"] = "Bearer " + token;
+      res = await fetch(url, options);
+    }
+  }
+  return res;
+}
+
 function esc(str) {
   return String(str ?? "")
     .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
@@ -57,7 +117,7 @@ async function sendCustom() {
 
 async function postCommand(payload) {
   try {
-    const res = await fetch("/api/cmd", {
+    const res = await fetchWrite("/api/cmd", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
@@ -77,7 +137,7 @@ async function clearLogs() {
   logs = [];
   renderLogs();
   try {
-    const res = await fetch("/api/clear", { method: "POST" });
+    const res = await fetchWrite("/api/clear", { method: "POST" });
     if (!res.ok) showToast(`Error clearing logs (HTTP ${res.status})`);
   } catch (err) {
     showToast("Network Error: Could not reach web server");

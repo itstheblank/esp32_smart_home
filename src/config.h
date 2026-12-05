@@ -24,6 +24,16 @@ extern const int MQTT_PORT;
 extern const char *MQTT_CLIENT_ID;
 
 // ==========================================
+// MQTT AUTHENTICATION (optional, Task 4)
+// Empty strings keep the anonymous connection used by the default
+// local/classroom EMQX profile (EMQX_AUTH_ENABLED=false).
+// Override per-device via LOCAL_MQTT_USERNAME / LOCAL_MQTT_PASSWORD in
+// src/config.local.h. Values are never printed to Serial.
+// ==========================================
+extern const char *MQTT_USERNAME;
+extern const char *MQTT_PASSWORD;
+
+// ==========================================
 // MQTT TOPICS — COMMANDS (App -> ESP32)
 // ==========================================
 extern const char *TOPIC_CMD;

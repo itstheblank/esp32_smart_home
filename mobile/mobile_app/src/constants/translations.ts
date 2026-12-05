@@ -66,6 +66,14 @@ export const translations = {
     cfgHostLabel: 'Địa chỉ IP Máy chủ (Host / Laptop LAN IP):',
     cfgPortLabel: 'Port (WS):',
     cfgPathLabel: 'Đường dẫn:',
+    // TASK 4: OPTIONAL AUTH (session-only secrets)
+    cfgUsernameLabel: 'MQTT Username (tùy chọn):',
+    cfgPasswordLabel: 'MQTT Password (tùy chọn):',
+    cfgUseSslLabel: 'Dùng WSS (TLS):',
+    cfgUseSslSub: 'Kết nối WebSocket bảo mật (8084) khi Broker đã cấu hình TLS',
+    cfgApiTokenLabel: 'HTTP API Bearer Token (tùy chọn):',
+    cfgSecretSessionHint:
+      'Mật khẩu & API token chỉ lưu trong phiên (bộ nhớ tạm) — không lưu vào bộ nhớ máy, không ghi log.',
     btnSaveConnect: 'Lưu & Kết Nối',
     btnDisconnect: 'Ngắt',
     guideTitle: 'Hướng dẫn cho người mới truy cập lần đầu:',
@@ -314,6 +322,14 @@ export const translations = {
     cfgHostLabel: 'Broker Host IP (LAN / Laptop IP):',
     cfgPortLabel: 'Port (WS):',
     cfgPathLabel: 'Path:',
+    // TASK 4: OPTIONAL AUTH (session-only secrets)
+    cfgUsernameLabel: 'MQTT Username (optional):',
+    cfgPasswordLabel: 'MQTT Password (optional):',
+    cfgUseSslLabel: 'Use WSS (TLS):',
+    cfgUseSslSub: 'Secure WebSocket (8084) when the broker has TLS configured',
+    cfgApiTokenLabel: 'HTTP API Bearer Token (optional):',
+    cfgSecretSessionHint:
+      'Password & API token stay in memory for the active session only — never persisted to storage, never logged.',
     btnSaveConnect: 'Save & Connect',
     btnDisconnect: 'Disconnect',
     guideTitle: 'First-Time User Setup Guide:',

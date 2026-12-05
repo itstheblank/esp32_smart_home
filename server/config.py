@@ -77,6 +77,22 @@ class Config:
     )
     MAX_DB_EVENTS = int(os.getenv("MAX_DB_EVENTS", "10000"))
 
+    # Optional MQTT authentication / TLS (Task 4). Empty defaults keep the
+    # anonymous, plaintext connection of the local/classroom deployment.
+    MQTT_USERNAME = os.getenv("MQTT_USERNAME", "")
+    MQTT_PASSWORD = os.getenv("MQTT_PASSWORD", "")
+    MQTT_TLS_CA = os.getenv("MQTT_TLS_CA", "")
+    MQTT_TLS_INSECURE = os.getenv("MQTT_TLS_INSECURE", "false").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+
+    # HTTP API protection (Task 4): empty token disables write-endpoint auth;
+    # CORS_ALLOWED_ORIGINS="*" allows every origin (backwards compatible).
+    SERVER_AUTH_TOKEN = os.getenv("SERVER_AUTH_TOKEN", "")
+    CORS_ALLOWED_ORIGINS = os.getenv("CORS_ALLOWED_ORIGINS", "*")
+
     # Rules Engine
     RULES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "rules.json")
     MAX_RULE_EVENTS = 100

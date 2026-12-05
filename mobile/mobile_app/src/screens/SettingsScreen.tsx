@@ -37,6 +37,13 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ onTestNotificati
   const [host, setHost] = useState(brokerConfig.host);
   const [port, setPort] = useState(String(brokerConfig.port));
   const [path, setPath] = useState(brokerConfig.path);
+  // Task 4: optional auth credentials. Password / API token are session-only
+  // secrets: they live in MqttContext memory, are never persisted to
+  // storage and never logged.
+  const [username, setUsername] = useState(brokerConfig.username ?? '');
+  const [password, setPassword] = useState(brokerConfig.password ?? '');
+  const [useSsl, setUseSsl] = useState(brokerConfig.useSsl);
+  const [apiToken, setApiToken] = useState(brokerConfig.apiToken ?? '');
   const [showGuide, setShowGuide] = useState<boolean>(() => {
     if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
       return window.localStorage.getItem(STORAGE_GUIDE_KEY) !== 'true';
@@ -49,7 +56,19 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ onTestNotificati
     setHost(brokerConfig.host);
     setPort(String(brokerConfig.port));
     setPath(brokerConfig.path);
-  }, [brokerConfig.host, brokerConfig.port, brokerConfig.path]);
+    setUsername(brokerConfig.username ?? '');
+    setPassword(brokerConfig.password ?? '');
+    setUseSsl(brokerConfig.useSsl);
+    setApiToken(brokerConfig.apiToken ?? '');
+  }, [
+    brokerConfig.host,
+    brokerConfig.port,
+    brokerConfig.path,
+    brokerConfig.username,
+    brokerConfig.password,
+    brokerConfig.useSsl,
+    brokerConfig.apiToken,
+  ]);
 
   // Notification toggles state (8 options)
   const [notifCfg, setNotifCfg] = useState(() => {
@@ -120,9 +139,20 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ onTestNotificati
     }
   };
 
+  // Task 4: "Save & Connect" now submits the full broker configuration,
+  // including the optional auth credentials. `connect` merges the object into
+  // MqttContext and persists only the non-secret fields.
   const handleSaveAndConnect = () => {
     const parsedPort = parseInt(port, 10) || 8083;
-    connect(host.trim(), parsedPort, path.trim());
+    connect({
+      host: host.trim(),
+      port: parsedPort,
+      path: path.trim(),
+      username: username.trim(),
+      password,
+      useSsl,
+      apiToken: apiToken.trim(),
+    });
   };
 
   // ------------------------------------------------------------------
@@ -138,12 +168,17 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ onTestNotificati
   const [rfidFormError, setRfidFormError] = useState<string | null>(null);
 
   const serverHost = brokerConfig.host;
+  const serverApiToken = brokerConfig.apiToken ?? '';
   const rfidClientRef = useRef<ServerApiClient | null>(null);
   useEffect(() => {
     rfidClientRef.current = new ServerApiClient({
       baseUrl: buildServerBaseUrl(serverHost),
+      // Task 4: RFID card writes are protected endpoints when the server
+      // enables SERVER_AUTH_TOKEN; the token is attached in the
+      // Authorization header only and never logged.
+      authToken: serverApiToken,
     });
-  }, [serverHost]);
+  }, [serverHost, serverApiToken]);
 
   const loadRfidCards = useCallback(async () => {
     setRfidLoading(true);
@@ -381,6 +416,101 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ onTestNotificati
               />
             </View>
           </View>
+
+          {/* Task 4: Optional authentication credentials (EMQX + HTTP API) */}
+          <View style={styles.rowForm}>
+            <View style={[styles.formGroup, { flex: 1 }]}>
+              <Text style={[styles.inputLabel, { color: theme.textSecondary }]}>
+                {t('cfgUsernameLabel')}
+              </Text>
+              <TextInput
+                style={[
+                  styles.textInput,
+                  {
+                    backgroundColor: isDarkMode ? 'rgba(0,0,0,0.3)' : '#F9FAFB',
+                    color: theme.textPrimary,
+                    borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.1)' : '#E5E7EB',
+                  },
+                ]}
+                value={username}
+                onChangeText={setUsername}
+                placeholder="mobile"
+                placeholderTextColor={theme.textMuted}
+                autoCapitalize="none"
+                autoCorrect={false}
+                testID="cfg-username-input"
+              />
+            </View>
+
+            <View style={[styles.formGroup, { flex: 1 }]}>
+              <Text style={[styles.inputLabel, { color: theme.textSecondary }]}>
+                {t('cfgPasswordLabel')}
+              </Text>
+              <TextInput
+                style={[
+                  styles.textInput,
+                  {
+                    backgroundColor: isDarkMode ? 'rgba(0,0,0,0.3)' : '#F9FAFB',
+                    color: theme.textPrimary,
+                    borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.1)' : '#E5E7EB',
+                  },
+                ]}
+                value={password}
+                onChangeText={setPassword}
+                placeholder="••••••••"
+                placeholderTextColor={theme.textMuted}
+                autoCapitalize="none"
+                autoCorrect={false}
+                secureTextEntry
+                testID="cfg-password-input"
+              />
+            </View>
+          </View>
+
+          <View style={styles.toggleRow}>
+            <View style={styles.toggleInfo}>
+              <Text style={[styles.toggleTitle, { color: theme.textPrimary }]}>
+                {t('cfgUseSslLabel')}
+              </Text>
+              <Text style={[styles.toggleSub, { color: theme.textSecondary }]}>
+                {t('cfgUseSslSub')}
+              </Text>
+            </View>
+            <Switch
+              value={useSsl}
+              onValueChange={setUseSsl}
+              testID="cfg-ssl-switch"
+              thumbColor={useSsl ? '#2563EB' : '#9CA3AF'}
+            />
+          </View>
+
+          <View style={styles.formGroup}>
+            <Text style={[styles.inputLabel, { color: theme.textSecondary }]}>
+              {t('cfgApiTokenLabel')}
+            </Text>
+            <TextInput
+              style={[
+                styles.textInput,
+                {
+                  backgroundColor: isDarkMode ? 'rgba(0,0,0,0.3)' : '#F9FAFB',
+                  color: theme.textPrimary,
+                  borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.1)' : '#E5E7EB',
+                },
+              ]}
+              value={apiToken}
+              onChangeText={setApiToken}
+              placeholder="Bearer token"
+              placeholderTextColor={theme.textMuted}
+              autoCapitalize="none"
+              autoCorrect={false}
+              secureTextEntry
+              testID="cfg-api-token-input"
+            />
+          </View>
+
+          <Text style={[styles.whitelistSyncHint, { color: theme.textMuted }]}>
+            {t('cfgSecretSessionHint')}
+          </Text>
 
           {/* Action Buttons */}
           <View style={styles.actionBtnRow}>

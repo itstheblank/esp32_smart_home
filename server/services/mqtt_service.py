@@ -21,7 +21,16 @@ from config import Config, COMMAND_ACTIONS, MAX_COMMAND_PAYLOAD_BYTES, validate_
 class MqttService:
     """Manages MQTT connections, subscriptions, and command dispatch."""
 
-    def __init__(self, log_store: LogStore, broker_host: str = Config.BROKER_HOST, broker_port: int = Config.BROKER_PORT):
+    def __init__(
+        self,
+        log_store: LogStore,
+        broker_host: str = Config.BROKER_HOST,
+        broker_port: int = Config.BROKER_PORT,
+        username: Optional[str] = None,
+        password: Optional[str] = None,
+        tls_ca_certs: Optional[str] = None,
+        tls_insecure: bool = False,
+    ):
         self.log_store = log_store
         self.broker_host = broker_host
         self.broker_port = broker_port
@@ -31,6 +40,21 @@ class MqttService:
             self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=Config.CLIENT_ID)
         else:
             self.client = mqtt.Client(client_id=Config.CLIENT_ID)
+
+        # Optional MQTT credentials / TLS (Task 4). Empty strings resolve to
+        # None so the anonymous (no-auth) default is fully preserved. The
+        # password is only handed to paho-mqtt and never logged or included
+        # in error messages.
+        self.username = (username or "").strip() or None
+        self.password = password if password else None
+        if self.username:
+            self.client.username_pw_set(self.username, self.password or None)
+
+        self.tls_ca_certs = tls_ca_certs or ""
+        if self.tls_ca_certs:
+            self.client.tls_set(ca_certs=self.tls_ca_certs)
+            if tls_insecure:
+                self.client.tls_insecure_set(True)
 
         self.client.on_connect = self._on_connect
         self.client.on_disconnect = self._on_disconnect

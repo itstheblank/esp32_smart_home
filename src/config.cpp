@@ -24,6 +24,14 @@
 #define LOCAL_OTA_PASSWORD ""
 #endif
 
+#ifndef LOCAL_MQTT_USERNAME
+#define LOCAL_MQTT_USERNAME ""
+#endif
+
+#ifndef LOCAL_MQTT_PASSWORD
+#define LOCAL_MQTT_PASSWORD ""
+#endif
+
 // ==========================================
 // NETWORK (WiFi)
 // ==========================================
@@ -43,6 +51,15 @@ const char *OTA_PASSWORD = LOCAL_OTA_PASSWORD;
 const char *MQTT_BROKER = LOCAL_MQTT_BROKER;
 const int MQTT_PORT = 1883;
 const char *MQTT_CLIENT_ID = "ESP32_SmartHome_Core";
+
+// ==========================================
+// MQTT AUTHENTICATION (optional, Task 4)
+// Empty by default -> MqttService connects anonymously, matching the legacy
+// (unauthenticated) EMQX profile. Set LOCAL_MQTT_USERNAME/LOCAL_MQTT_PASSWORD
+// in src/config.local.h when the broker runs with EMQX_AUTH_ENABLED=true.
+// ==========================================
+const char *MQTT_USERNAME = LOCAL_MQTT_USERNAME;
+const char *MQTT_PASSWORD = LOCAL_MQTT_PASSWORD;
 
 // ==========================================
 // MQTT TOPICS — COMMANDS (App -> ESP32)

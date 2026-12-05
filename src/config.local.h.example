@@ -4,6 +4,11 @@
 #define LOCAL_WIFI_SSID "YOUR_WIFI_SSID"
 #define LOCAL_WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
 #define LOCAL_MQTT_BROKER "192.168.137.1"
+// Optional MQTT broker credentials (Task 4). Leave commented/empty to connect
+// anonymously against the default unauthenticated (legacy) EMQX profile; set
+// real values only in the gitignored src/config.local.h — never commit them.
+// #define LOCAL_MQTT_USERNAME "esp32"
+// #define LOCAL_MQTT_PASSWORD ""
 // Optional override for RFID allowlist (single UID or comma-separated literals):
 // #define LOCAL_RFID_ALLOWED_UID "C44E0307"
 // Optional Wi-Fi OTA overrides (if password set, pass --upload-flags=--auth=...):

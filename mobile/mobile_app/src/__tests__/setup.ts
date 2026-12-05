@@ -40,12 +40,22 @@ const MockTouchableOpacity = ({ onPress, disabled, children, ...rest }: any) =>
   );
 MockTouchableOpacity.displayName = 'TouchableOpacity';
 
-const MockTextInput = ({ value, onChangeText, placeholder, disabled, editable, ...rest }: any) =>
+const MockTextInput = ({
+  value,
+  onChangeText,
+  placeholder,
+  disabled,
+  editable,
+  secureTextEntry,
+  type,
+  ...rest
+}: any) =>
   React.createElement('input', {
     'data-rn': 'TextInput',
     'data-testid': rest.testID,
     value: value ?? '',
     placeholder,
+    type: secureTextEntry ? 'password' : (type ?? 'text'),
     disabled: disabled === true || editable === false,
     onChange: (event: any) => onChangeText?.(event?.target?.value ?? ''),
   });

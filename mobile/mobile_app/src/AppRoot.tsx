@@ -434,15 +434,21 @@ export function MainApp() {
   }, [t]);
 
   // Server History Sync: hydrate the Events screen from GET /api/logs on
-  // startup and whenever the broker host changes. Failures stay silent so
-  // offline / broker-only mode keeps working (local ring buffer unaffected).
+  // startup and whenever the broker host or API token changes. Failures stay
+  // silent so offline / broker-only mode keeps working (local ring buffer
+  // unaffected). The token is passed in the Authorization header only —
+  // never logged (Task 4).
   const [historyLoading, setHistoryLoading] = useState(false);
   const serverHost = brokerConfig.host;
+  const apiToken = brokerConfig.apiToken ?? '';
   const refreshServerHistory = useCallback(async () => {
     if (!mountedRef.current) return;
     setHistoryLoading(true);
     try {
-      const client = new ServerApiClient({ baseUrl: buildServerBaseUrl(serverHost) });
+      const client = new ServerApiClient({
+        baseUrl: buildServerBaseUrl(serverHost),
+        authToken: apiToken,
+      });
       const entries = await client.fetchLogs({ limit: SERVER_HISTORY_FETCH_LIMIT });
       if (mountedRef.current) {
         hydrateLogsFromServer(entries);
@@ -454,7 +460,7 @@ export function MainApp() {
         setHistoryLoading(false);
       }
     }
-  }, [serverHost, hydrateLogsFromServer]);
+  }, [serverHost, apiToken, hydrateLogsFromServer]);
 
   useEffect(() => {
     refreshServerHistory();

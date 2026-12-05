@@ -113,6 +113,13 @@ export interface ServerApiClientOptions {
   baseUrl: string;
   timeoutMs?: number;
   fetchFn?: typeof fetch;
+  /**
+   * Optional Bearer token for protected write endpoints (Task 4). Attached as
+   * `Authorization: Bearer <token>` on every request when non-empty; never
+   * echoed in error messages or logs. Empty/undefined keeps requests
+   * token-free so zero-auth deployments behave exactly as before.
+   */
+  authToken?: string;
 }
 
 /**
@@ -147,13 +154,22 @@ export class ServerApiClient {
   private readonly baseUrl: string;
   private readonly timeoutMs: number;
   private readonly fetchFn: typeof fetch;
+  private readonly authToken: string;
 
-  constructor({ baseUrl, timeoutMs = DEFAULT_TIMEOUT_MS, fetchFn }: ServerApiClientOptions) {
+  constructor({
+    baseUrl,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    fetchFn,
+    authToken,
+  }: ServerApiClientOptions) {
     if (!baseUrl || typeof baseUrl !== 'string') {
       throw new ServerApiError('ServerApiClient requires a valid baseUrl');
     }
     this.baseUrl = baseUrl.replace(/\/+$/, '');
     this.timeoutMs = timeoutMs;
+    // Trimmed once at construction; the token only travels in the
+    // Authorization header and is never included in errors or logs.
+    this.authToken = (authToken ?? '').trim();
     // Dependency-injectable fetch so unit tests never hit the network.
     this.fetchFn = fetchFn ?? ((...args) => fetch(...args));
   }
@@ -165,11 +181,16 @@ export class ServerApiClient {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
 
+    // Task 4: attach the Bearer token on every request when configured.
+    const headers: Record<string, string> = {};
+    if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+    if (this.authToken) headers['Authorization'] = `Bearer ${this.authToken}`;
+
     let response: Response;
     try {
       response = await this.fetchFn(`${this.baseUrl}${path}`, {
         method: options.method ?? 'GET',
-        headers: options.body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+        headers,
         body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
         signal: controller.signal,
       });

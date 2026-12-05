@@ -18,6 +18,22 @@ export interface BrokerConfig {
   clientId: string;
   keepAlive: number;
   useSsl: boolean;
+  /**
+   * Optional MQTT username (Task 4). Persists with the broker config so a
+   * reconnecting client reuses the same identity.
+   */
+  username?: string;
+  /**
+   * Optional MQTT password (Task 4). SESSION-ONLY SECRET: kept in memory for
+   * the active session, never persisted to AsyncStorage/localStorage and
+   * never logged or placed into error messages.
+   */
+  password?: string;
+  /**
+   * Optional HTTP API bearer token for the Smart Home Web Server (Task 4).
+   * SESSION-ONLY SECRET: same in-memory-only handling as `password`.
+   */
+  apiToken?: string;
 }
 
 export const DEFAULT_BROKER_CONFIG: BrokerConfig = {
@@ -27,6 +43,8 @@ export const DEFAULT_BROKER_CONFIG: BrokerConfig = {
   clientId: `App_Mobile_${Math.random().toString(16).substring(2, 10)}`,
   keepAlive: 30,
   useSsl: false,
+  // Auth fields default to empty/undefined: anonymous MQTT + token-free API.
+  username: '',
 };
 
 export interface MqttContextValue {
@@ -36,6 +54,11 @@ export interface MqttContextValue {
   brokerConfig: BrokerConfig;
   lastError: string | null;
   reconnectAttempt: number;
+  /**
+   * HTTP API bearer token for ServerApiClient (Task 4). Resolved to '' when
+   * unset; consumers must never log or persist this value.
+   */
+  apiToken: string;
 
   connect: (customConfig?: Partial<BrokerConfig> | string, port?: number, path?: string) => void;
   reconnect: () => void;
@@ -140,6 +163,16 @@ export const MqttProvider: React.FC<{
           keepAliveInterval: targetConfig.keepAlive,
           cleanSession: true,
           timeout: 10,
+          // Task 4: attach MQTT credentials ONLY when a username is
+          // configured, so the anonymous default stays byte-identical.
+          // The password is passed straight to Paho and never logged or
+          // surfaced in error messages / lastError.
+          ...(targetConfig.username?.trim()
+            ? {
+                userName: targetConfig.username.trim(),
+                password: targetConfig.password ?? '',
+              }
+            : {}),
           onSuccess: () => {
             setStatus('CONNECTED');
             reconnectAttemptRef.current = 0;
@@ -181,10 +214,25 @@ export const MqttProvider: React.FC<{
 
   scheduleReconnectRef.current = scheduleReconnect;
 
+  // Task 4: persist only non-secret connection settings. The broker password
+  // and the HTTP API token are session-only in-memory secrets and must never
+  // reach plaintext AsyncStorage/localStorage or any log; `host`, `port`,
+  // `path`, `clientId`, `keepAlive`, `useSsl` and `username` DO persist so
+  // reconnects keep working across app restarts.
   const saveConfigToStorage = (target: BrokerConfig) => {
-    AsyncStorage.setItem(STORAGE_BROKER_CONFIG_KEY, JSON.stringify(target)).catch(() => {});
+    const persisted = {
+      host: target.host,
+      port: target.port,
+      path: target.path,
+      clientId: target.clientId,
+      keepAlive: target.keepAlive,
+      useSsl: target.useSsl,
+      username: target.username,
+    };
+    const payload = JSON.stringify(persisted);
+    AsyncStorage.setItem(STORAGE_BROKER_CONFIG_KEY, payload).catch(() => {});
     if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(STORAGE_BROKER_CONFIG_KEY, JSON.stringify(target));
+      window.localStorage.setItem(STORAGE_BROKER_CONFIG_KEY, payload);
     }
   };
 
@@ -282,6 +330,7 @@ export const MqttProvider: React.FC<{
     brokerConfig: config,
     lastError,
     reconnectAttempt,
+    apiToken: config.apiToken ?? '',
     connect,
     reconnect,
     disconnect,

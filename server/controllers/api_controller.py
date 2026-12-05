@@ -1,10 +1,13 @@
+import base64
+import binascii
+import hmac
 import json
 import os
 import queue
 import re
 import urllib.parse
 from http.server import BaseHTTPRequestHandler
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from config import validate_command_payload
 from services.event_db import parse_since
@@ -45,14 +48,112 @@ class ApiController(BaseHTTPRequestHandler):
     rfid_store: Optional["RfidWhitelistStore"] = None
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+    # Task 4: HTTP write-endpoint protection. An empty `auth_token` disables
+    # authentication entirely (backwards-compatible default); a non-empty
+    # token requires `Authorization: Bearer <token>` (or Basic auth whose
+    # password matches) on POST/PUT/DELETE. `cors_allowed_origins` is either
+    # "*" (any origin, default) or a comma-separated origin allowlist. Both
+    # attributes are class-level so isolated tests can override them on
+    # Handler subclasses.
+    auth_token: str = ""
+    cors_allowed_origins: str = "*"
+
     def log_message(self, format, *args):
         # Silence default HTTP access logs in console to keep terminal output clean
         return
 
+    # ------------------------------------------------------------------
+    # Security helpers (Task 4)
+    # ------------------------------------------------------------------
+    def _resolve_cors_origin(self) -> Optional[str]:
+        """Returns the Access-Control-Allow-Origin value for this request.
+
+        With the default "*" every origin is allowed. Otherwise the request
+        `Origin` header must exactly match one entry of the comma-separated
+        allowlist; requests without an Origin header (or from origins that
+        are not allowed) get no CORS header at all.
+        """
+        allowed = (self.cors_allowed_origins or "").strip()
+        if allowed == "*":
+            return "*"
+        origin = (self.headers.get("Origin") or "").strip()
+        if not origin:
+            return None
+        for entry in allowed.split(","):
+            candidate = entry.strip()
+            if candidate and hmac.compare_digest(
+                candidate.encode("utf-8"), origin.encode("utf-8")
+            ):
+                return origin
+        return None
+
+    def _send_cors_headers(self) -> None:
+        """Applies the resolved CORS origin header (if any) to the response."""
+        origin = self._resolve_cors_origin()
+        if origin:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            if origin != "*":
+                # Tell caches the header varies per request Origin.
+                self.send_header("Vary", "Origin")
+
+    def _require_auth(self) -> bool:
+        """Validates the Authorization header for write endpoints (Task 4).
+
+        Returns True when the request may proceed: either authentication is
+        disabled (empty auth_token) or the presented `Authorization: Bearer
+        <token>` / `Authorization: Basic <b64("user:token")>` credentials
+        match the configured token (constant-time comparison). On failure a
+        401 with a WWW-Authenticate challenge is sent and False is returned.
+        """
+        expected = (self.auth_token or "").strip()
+        if not expected:
+            return True
+
+        provided = self._extract_auth_token()
+        if provided is not None and hmac.compare_digest(
+            provided.encode("utf-8"), expected.encode("utf-8")
+        ):
+            return True
+
+        self._send_json(
+            401,
+            {"status": "error", "message": "Unauthorized"},
+            extra_headers={"WWW-Authenticate": 'Bearer realm="SmartHome"'},
+        )
+        return False
+
+    def _extract_auth_token(self) -> Optional[str]:
+        """Extracts the candidate token from the Authorization header.
+
+        Supports `Bearer <token>` and `Basic <base64>`; for Basic the
+        decoded `user:password` password (or the whole decoded string when
+        no colon is present) is compared against the configured token.
+        Malformed headers yield None instead of raising.
+        """
+        header = (self.headers.get("Authorization") or "").strip()
+        if not header:
+            return None
+        parts = header.split(None, 1)
+        if len(parts) != 2 or not parts[1].strip():
+            return None
+        scheme = parts[0].lower()
+        value = parts[1].strip()
+        if scheme == "bearer":
+            return value
+        if scheme == "basic":
+            try:
+                decoded = base64.b64decode(value, validate=True).decode("utf-8")
+            except (binascii.Error, UnicodeDecodeError, ValueError):
+                return None
+            if ":" in decoded:
+                return decoded.split(":", 1)[1]
+            return decoded
+        return None
+
     def do_OPTIONS(self):
         """CORS preflight: allows the Mobile app (different origin) to call the REST API."""
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self._send_cors_headers()
         self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
         self.send_header("Content-Length", "0")
@@ -115,6 +216,16 @@ class ApiController(BaseHTTPRequestHandler):
                 "connected": self.mqtt_service.connected
             }
             self._send_json(200, info, send_body=send_body)
+
+        # 4b. API: Authentication status (Task 4). Kept separate from
+        # /api/info so its exact {"broker", "port", "connected"} contract
+        # for existing clients stays untouched.
+        elif path == "/api/auth/status":
+            self._send_json(
+                200,
+                {"authRequired": bool((self.auth_token or "").strip())},
+                send_body=send_body,
+            )
 
         # 5. API: Logs History
         elif path == "/api/logs":
@@ -211,7 +322,7 @@ class ApiController(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Connection", "keep-alive")
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self._send_cors_headers()
             self.end_headers()
             if not send_body:
                 return
@@ -237,6 +348,10 @@ class ApiController(BaseHTTPRequestHandler):
             self._send_json(404, {"error": "Not Found"}, send_body=send_body)
 
     def do_POST(self):
+        # Task 4: write endpoints require the configured Bearer/Basic token
+        # when SERVER_AUTH_TOKEN is set (no-op while auth is disabled).
+        if not self._require_auth():
+            return
         path = urllib.parse.urlparse(self.path).path
 
         # 1. API: Command Dispatch
@@ -258,8 +373,9 @@ class ApiController(BaseHTTPRequestHandler):
                     self._send_json(503, {"status": "failed", "message": "MQTT broker not connected"})
             except ValueError as e:
                 self._send_json(400, {"status": "error", "message": str(e)})
-            except Exception as e:
-                self._send_json(500, {"status": "error", "message": str(e)})
+            except Exception:
+                # Never leak internal exception details to clients (Task 4).
+                self._send_json(500, {"status": "error", "message": "Internal server error"})
 
         # 2. API: Clear Logs
         elif path == "/api/clear":
@@ -278,8 +394,8 @@ class ApiController(BaseHTTPRequestHandler):
                 self._send_json(409, {"status": "error", "message": str(e)})
             except ValueError as e:
                 self._send_json(400, {"status": "error", "message": str(e)})
-            except Exception as e:
-                self._send_json(500, {"status": "error", "message": str(e)})
+            except Exception:
+                self._send_json(500, {"status": "error", "message": "Internal server error"})
 
         # 3. API: Create Rule
         elif path == "/api/rules":
@@ -288,8 +404,8 @@ class ApiController(BaseHTTPRequestHandler):
                 self._send_json(201, {"status": "ok", "rule": rule})
             except ValueError as e:
                 self._send_json(400, {"status": "error", "message": str(e)})
-            except Exception as e:
-                self._send_json(500, {"status": "error", "message": str(e)})
+            except Exception:
+                self._send_json(500, {"status": "error", "message": "Internal server error"})
 
         # 4. API: Toggle Rule Enabled
         elif re.match(r"^/api/rules/[A-Za-z0-9_-]+/toggle$", path):
@@ -316,13 +432,17 @@ class ApiController(BaseHTTPRequestHandler):
                 self._send_json(200, {"status": "ok", "result": result})
             except ValueError as e:
                 self._send_json(400, {"status": "error", "message": str(e)})
-            except Exception as e:
-                self._send_json(500, {"status": "error", "message": str(e)})
+            except Exception:
+                self._send_json(500, {"status": "error", "message": "Internal server error"})
 
         else:
             self._send_json(404, {"error": "Not Found"})
 
     def do_PUT(self):
+        # Task 4: write endpoints require the configured Bearer/Basic token
+        # when SERVER_AUTH_TOKEN is set (no-op while auth is disabled).
+        if not self._require_auth():
+            return
         path = urllib.parse.urlparse(self.path).path
 
         # API: Update Rule
@@ -337,8 +457,8 @@ class ApiController(BaseHTTPRequestHandler):
                     self._send_json(404, {"status": "error", "message": "Rule not found"})
             except ValueError as e:
                 self._send_json(400, {"status": "error", "message": str(e)})
-            except Exception as e:
-                self._send_json(500, {"status": "error", "message": str(e)})
+            except Exception:
+                self._send_json(500, {"status": "error", "message": "Internal server error"})
             return
 
         # API: Update RFID Card
@@ -356,13 +476,17 @@ class ApiController(BaseHTTPRequestHandler):
                     self._send_json(404, {"status": "error", "message": "RFID card not found"})
             except ValueError as e:
                 self._send_json(400, {"status": "error", "message": str(e)})
-            except Exception as e:
-                self._send_json(500, {"status": "error", "message": str(e)})
+            except Exception:
+                self._send_json(500, {"status": "error", "message": "Internal server error"})
             return
 
         self._send_json(404, {"error": "Not Found"})
 
     def do_DELETE(self):
+        # Task 4: write endpoints require the configured Bearer/Basic token
+        # when SERVER_AUTH_TOKEN is set (no-op while auth is disabled).
+        if not self._require_auth():
+            return
         path = urllib.parse.urlparse(self.path).path
 
         # API: Delete Rule
@@ -428,16 +552,27 @@ class ApiController(BaseHTTPRequestHandler):
             self.end_headers()
             if send_body:
                 self.wfile.write(content)
-        except Exception as e:
-            self._send_json(500, {"error": str(e)}, send_body=send_body)
+        except Exception:
+            # Never leak filesystem/exception details to clients (Task 4).
+            self._send_json(500, {"error": "Internal server error"}, send_body=send_body)
 
-    def _send_json(self, status_code: int, data: Any, send_body: bool = True):
+    def _send_json(
+        self,
+        status_code: int,
+        data: Any,
+        send_body: bool = True,
+        extra_headers: Optional[Dict[str, str]] = None,
+    ):
         body = json.dumps(data).encode("utf-8")
         self.send_response(status_code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         # CORS: lets the Mobile app (different origin) consume the REST API.
-        self.send_header("Access-Control-Allow-Origin", "*")
+        # With the default "*" every origin is allowed; with an allowlist only
+        # matching request Origins get the header (Task 4).
+        self._send_cors_headers()
+        for key, value in (extra_headers or {}).items():
+            self.send_header(key, value)
         self.end_headers()
         if send_body:
             self.wfile.write(body)

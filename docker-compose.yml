@@ -9,11 +9,24 @@ services:
     restart: unless-stopped
     environment:
       - EMQX_NODE_NAME=emqx@broker.smart-home.local
-      - EMQX_SECURITY_PROFILE=legacy
+      # Task 4: security profile + optional authentication. Defaults keep the
+      # legacy anonymous behaviour so local/classroom demos work unchanged.
+      - EMQX_SECURITY_PROFILE=${EMQX_SECURITY_PROFILE:-legacy}
+      - EMQX_AUTH_ENABLED=${EMQX_AUTH_ENABLED:-false}
+      # Optional per-role MQTT passwords (required when EMQX_AUTH_ENABLED=true;
+      # never hardcode production secrets in git — set them in a .env file).
+      - EMQX_ESP32_PASSWORD=${EMQX_ESP32_PASSWORD:-}
+      - EMQX_SERVER_PASSWORD=${EMQX_SERVER_PASSWORD:-}
+      - EMQX_MOBILE_PASSWORD=${EMQX_MOBILE_PASSWORD:-}
     ports:
       - "1883:1883"               # MQTT TCP for ESP32, Android App, MQTTX
       - "8083:8083"               # MQTT WebSocket for Mobile App / Prototype
       - "127.0.0.1:18083:18083"   # EMQX Dashboard (access via http://localhost:18083)
+      # Optional TLS/WSS listeners — enable together with certificates, e.g.
+      # via EMQX listeners.ssl.default.* / wss settings; keeping them commented
+      # ensures the default stack never fails without certs:
+      # - "8883:8883"             # MQTT over TLS
+      # - "8084:8084"             # MQTT over WebSocket Secure (WSS)
     volumes:
       - smart-home-emqx-data:/opt/emqx/data
       - smart-home-emqx-log:/opt/emqx/log
@@ -33,6 +46,14 @@ services:
       - MQTT_PORT=1883
       - WEB_HOST=0.0.0.0
       - WEB_PORT=5000
+      # Task 4: optional MQTT credentials/TLS and HTTP API protection. The
+      # empty/false defaults keep the server fully backwards compatible.
+      - MQTT_USERNAME=${MQTT_USERNAME:-}
+      - MQTT_PASSWORD=${MQTT_PASSWORD:-}
+      - MQTT_TLS_CA=${MQTT_TLS_CA:-}
+      - MQTT_TLS_INSECURE=${MQTT_TLS_INSECURE:-false}
+      - SERVER_AUTH_TOKEN=${SERVER_AUTH_TOKEN:-}
+      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-*}
     volumes:
       - ./server/data:/app/data   # Persist rules across container restarts
     ports:

@@ -15,6 +15,66 @@ let rules = [];
 let events = [];
 let editingId = null;
 
+// ---------------------------------------------------------------------------
+// Task 4: optional Bearer token for protected write endpoints.
+// The token lives in sessionStorage only ("smarthome_api_token"): it is never
+// logged, never written to localStorage, and never sent when the server runs
+// without SERVER_AUTH_TOKEN (zero-auth deployments behave exactly as before).
+// NOTE: keep this helper block in sync with server/static/js/app.js.
+// ---------------------------------------------------------------------------
+const API_TOKEN_STORAGE_KEY = "smarthome_api_token";
+
+function getApiToken() {
+  try {
+    return window.sessionStorage.getItem(API_TOKEN_STORAGE_KEY) || "";
+  } catch (e) {
+    return "";
+  }
+}
+
+async function ensureApiToken(forcePrompt) {
+  let token = getApiToken();
+  if (forcePrompt && token) {
+    // The stored token was rejected: drop it and ask for a fresh one.
+    try { window.sessionStorage.removeItem(API_TOKEN_STORAGE_KEY); } catch (e) {}
+    token = "";
+  }
+  if (token) return token;
+  let entered = null;
+  try {
+    entered = window.prompt("This server requires an API token (Bearer):");
+  } catch (e) {
+    return "";
+  }
+  if (entered === null) return "";
+  const trimmed = entered.trim();
+  if (trimmed) {
+    try { window.sessionStorage.setItem(API_TOKEN_STORAGE_KEY, trimmed); } catch (e) {}
+  }
+  return trimmed;
+}
+
+function withAuthHeaders(headers) {
+  const token = getApiToken();
+  if (token) headers["Authorization"] = "Bearer " + token;
+  return headers;
+}
+
+// fetch() wrapper for write requests: attaches the stored Bearer token when
+// present and re-prompts once on HTTP 401 before retrying the request.
+async function fetchWrite(url, options) {
+  options.headers = withAuthHeaders(options.headers || {});
+  let res = await fetch(url, options);
+  if (res.status === 401) {
+    const token = await ensureApiToken(true);
+    if (token) {
+      options.headers["Authorization"] = "Bearer " + token;
+      res = await fetch(url, options);
+    }
+  }
+  return res;
+}
+
 function esc(str) {
   return String(str ?? "")
     .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
@@ -274,7 +334,7 @@ async function saveRule() {
   try {
     const url = editingId ? `/api/rules/${editingId}` : "/api/rules";
     const method = editingId ? "PUT" : "POST";
-    const res = await fetch(url, {
+    const res = await fetchWrite(url, {
       method,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
@@ -294,7 +354,7 @@ async function saveRule() {
 
 async function toggleRule(id) {
   try {
-    const res = await fetch(`/api/rules/${encodeURIComponent(id)}/toggle`, { method: "POST" });
+    const res = await fetchWrite(`/api/rules/${encodeURIComponent(id)}/toggle`, { method: "POST" });
     const result = await res.json().catch(() => ({}));
     if (!res.ok || result.status !== "ok") {
       showToast(`Error: ${result.message || `HTTP ${res.status}`}`);
@@ -310,7 +370,7 @@ async function deleteRule(id) {
   const name = rule ? rule.name : id;
   if (!confirm(`Delete rule "${name}"?`)) return;
   try {
-    const res = await fetch(`/api/rules/${encodeURIComponent(id)}`, { method: "DELETE" });
+    const res = await fetchWrite(`/api/rules/${encodeURIComponent(id)}`, { method: "DELETE" });
     const result = await res.json().catch(() => ({}));
     if (!res.ok || result.status !== "ok") {
       showToast(`Error: ${result.message || `HTTP ${res.status}`}`);
@@ -348,7 +408,7 @@ async function testRule() {
   }
 
   try {
-    const res = await fetch("/api/rules/test", {
+    const res = await fetchWrite("/api/rules/test", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ rule: payload, sample })
@@ -508,7 +568,7 @@ async function addRfidCard() {
   if (!cardName) { showToast("Error: Card Name is required"); return; }
 
   try {
-    const res = await fetch("/api/rfid", {
+    const res = await fetchWrite("/api/rfid", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ uid, cardName, ownerName: ownerName || undefined, isActive: true })
@@ -532,7 +592,7 @@ async function toggleRfidCard(uid) {
   const card = rfidCards.find(c => c.uid === uid);
   if (!card) return;
   try {
-    const res = await fetch(`/api/rfid/${encodeURIComponent(uid)}`, {
+    const res = await fetchWrite(`/api/rfid/${encodeURIComponent(uid)}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ isActive: !card.isActive })
@@ -550,7 +610,7 @@ async function toggleRfidCard(uid) {
 async function deleteRfidCard(uid) {
   if (!confirm(`Delete RFID card "${uid}" from the whitelist?`)) return;
   try {
-    const res = await fetch(`/api/rfid/${encodeURIComponent(uid)}`, { method: "DELETE" });
+    const res = await fetchWrite(`/api/rfid/${encodeURIComponent(uid)}`, { method: "DELETE" });
     const result = await res.json().catch(() => ({}));
     if (!res.ok || result.status !== "ok") {
       showToast(`Error: ${result.message || `HTTP ${res.status}`}`);

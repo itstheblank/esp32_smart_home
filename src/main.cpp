@@ -103,8 +103,12 @@ void setup()
   light.init(1, LIGHT_PIN);
   rfid.init(1, RFID_SS_PIN, RFID_RST_PIN);
 
-  // Setup MQTT Broker singleton with LWT on TOPIC_LOGS
-  MqttService::instance().begin(MQTT_BROKER, MQTT_PORT, MQTT_CLIENT_ID, TOPIC_LOGS);
+  // Setup MQTT Broker singleton with LWT on TOPIC_LOGS.
+  // Task 4: MQTT_USERNAME/MQTT_PASSWORD default to "" (anonymous); they carry
+  // the optional per-device broker credentials from config.local.h and are
+  // never printed to Serial.
+  MqttService::instance().begin(MQTT_BROKER, MQTT_PORT, MQTT_CLIENT_ID, TOPIC_LOGS,
+                                MQTT_USERNAME, MQTT_PASSWORD);
 
   // Register command dispatcher BEFORE connecting
   CommandDispatcher::instance().begin(&light, &door);

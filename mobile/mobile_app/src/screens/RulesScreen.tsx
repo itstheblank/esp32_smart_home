@@ -55,6 +55,8 @@ export const RulesScreen: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
 
   const serverHost = brokerConfig.host;
+  // Task 4: optional HTTP API bearer token (in-memory only, never logged).
+  const apiToken = brokerConfig.apiToken ?? '';
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -68,13 +70,14 @@ export const RulesScreen: React.FC = () => {
     if (!clientRef.current) {
       clientRef.current = new ServerApiClient({
         baseUrl: `http://${(serverHost || '127.0.0.1').trim()}:5000`,
+        authToken: apiToken,
       });
     }
     return clientRef.current;
-  }, [serverHost]);
+  }, [serverHost, apiToken]);
   useEffect(() => {
     clientRef.current = null;
-  }, [serverHost]);
+  }, [serverHost, apiToken]);
 
   const loadRules = useCallback(async () => {
     setLoading(true);
