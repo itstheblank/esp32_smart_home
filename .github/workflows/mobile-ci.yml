@@ -58,8 +58,11 @@ jobs:
       - name: Install dependencies (frozen lockfile)
         run: pnpm install --frozen-lockfile
 
-      - name: Run check:all (doctor + lint + format + contract + tests)
+      - name: Run check:all (lint + test + validate:contract via turbo)
         run: pnpm check:all
+
+      - name: Run Expo Doctor (SDK compatibility, 20/20 checks)
+        run: pnpm --filter mobile_app run doctor
 
       - name: Check Prettier formatting
         run: pnpm format:check
