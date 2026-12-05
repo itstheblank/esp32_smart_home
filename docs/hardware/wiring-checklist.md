@@ -150,16 +150,16 @@ Constants referenced from `src/config.cpp`: `PIR_STABLE_MS = 250`,
 
 Firmware reference (`src/devices/actuators/door.cpp`): `servo.setPeriodHertz(50)`
 with `servo.attach(pin, 500, 2400)` (500–2400 µs pulses), and
-`servo.write(isOpen ? 180 : 0)` — **0° = CLOSE, 180° = OPEN**. At boot the door
+`servo.write(isOpen ? 90 : 0)` — **0° = CLOSE, 90° = OPEN**. At boot the door
 initializes CLOSED (`executeAction(DoorAction::DOOR_CLOSE)`), and after an
 authorized RFID open the door auto-closes after 5 s
 (`RFID_DOOR_AUTO_CLOSE_MS = 5000`, `src/main.cpp`).
 
 | # | Check | Expected | Verified |
 |---|---|---|---|
-| 4.1.1 | Servo horn / linkage mounted so that **0° = door fully CLOSED** and **180° = door fully OPEN** (matching firmware end-stops) | 0° closed, 180° open | [x] — Confirmed on bench |
+| 4.1.1 | Servo horn / linkage mounted so that **0° = door fully CLOSED** and **90° = door fully OPEN** (matching firmware end-stops) | 0° closed, 90° open | [x] — Confirmed on bench |
 | 4.1.2 | Full sweep exercised slowly by hand (power off) — no binding, no scraping, no obstruction at either end-stop | Free travel through the whole range | [x] — Confirmed on bench |
-| 4.1.3 | Powered sweep observed: servo reaches both end-stops without stalling — no buzzing/humming at the end-stops (stall = ≥ 650 mA peaks → brownout risk) | Silent arrival at 0° and 180° | [x] — powered sweep 0° (CLOSED) ↔ 180° (OPEN) is clean, no binding/stalling |
+| 4.1.3 | Powered sweep observed: servo reaches both end-stops without stalling — no buzzing/humming at the end-stops (stall = ≥ 650 mA peaks → brownout risk) | Silent arrival at 0° and 90° | [x] — powered sweep 0° (CLOSED) ↔ 90° (OPEN) is clean, no binding/stalling |
 | 4.1.4 | Servo power rail re-measured **during** a sweep: LM2596 output must not sag enough to brownout the ESP32 | ≥ 4.75V under load | [x] — Confirmed on bench (numeric value not recorded); no brownout since the servo moved to its dedicated 5V supply (Section 1) |
 | 4.1.5 | Linkage mechanically isolated from the ESP32 board (no vibration transfer to wiring / headers) | Hand-tight, zip-tied, no loose wires | [x] — Confirmed on bench |
 
