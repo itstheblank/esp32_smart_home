@@ -241,6 +241,18 @@ export const translations = {
     rulesOfflineNotice: 'Không thể kết nối máy chủ (:5000). Kiểm tra mạng hoặc địa chỉ Broker.',
     logCountSyncedLabel: 'Hiển thị {total} sự kiện (đồng bộ {synced} từ máy chủ):',
     btnRefreshHistory: 'Làm mới lịch sử',
+
+    // ROOM FILTERING & NATIVE PUSH (Phase 4 - Task 3)
+    tabAll: 'Tất cả',
+    roomEmptyTitle: 'Phòng này chưa có thiết bị',
+    roomEmptySub: 'Chuyển sang phòng khác hoặc thêm thiết bị mới để điều khiển tại đây.',
+    notifPopupTestTitle: 'Thông Báo Thử',
+    notifPopupTestDesc:
+      'Đây là thông báo thử nghiệm từ ứng dụng Smart Home. Kênh hệ điều hành hoạt động!',
+    notifPopupSecurityAckTitle: 'Đã Khôi Phục An Toàn',
+    notifPopupSecurityAckDesc:
+      'Cảnh báo an ninh đã được quản trị viên xác nhận. Hệ thống 100% an toàn!',
+    LOG_DOOR_OPEN_REMINDER: 'Cảnh báo: Cửa mở liên tục quá 60 giây mà chưa được đóng!',
   },
 
   en: {
@@ -471,6 +483,18 @@ export const translations = {
     rulesOfflineNotice: 'Cannot reach the server (:5000). Check network or Broker address.',
     logCountSyncedLabel: 'Displaying {total} events ({synced} synced from server):',
     btnRefreshHistory: 'Refresh History',
+
+    // ROOM FILTERING & NATIVE PUSH (Phase 4 - Task 3)
+    tabAll: 'All',
+    roomEmptyTitle: 'No devices in this room',
+    roomEmptySub: 'Switch to another room tab or add a new device to control it here.',
+    notifPopupTestTitle: 'Test Notification',
+    notifPopupTestDesc:
+      'This is a test notification from the Smart Home app. The OS channel is working!',
+    notifPopupSecurityAckTitle: 'Security Restored',
+    notifPopupSecurityAckDesc:
+      'Security alert acknowledged by the administrator. System is 100% secure!',
+    LOG_DOOR_OPEN_REMINDER: 'Warning: Door has been left open for more than 60 seconds!',
   },
 } as const;
 

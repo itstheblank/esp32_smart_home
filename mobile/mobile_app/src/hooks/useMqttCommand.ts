@@ -9,6 +9,7 @@ import {
 import { useMqtt } from '../context/MqttContext';
 import { useDevice } from '../context/DeviceContext';
 import { buildCommandPayload } from '../services/mqttLogAdapter';
+import { triggerHapticFeedback } from '../services/notificationService';
 
 export interface CommandExecutionResult {
   success: boolean;
@@ -41,6 +42,8 @@ export function useMqttCommand() {
       try {
         // 3. Optimistic FSM update
         dispatchAction({ type: 'LIGHT_CMD_SENT', targetState: targetCmd });
+        // Haptic tick on command dispatch (never throws, no unhandled rejection)
+        void triggerHapticFeedback('light');
 
         // 4. Arm Watchdog timer (3000ms)
         armWatchdog('light', {
@@ -61,6 +64,7 @@ export function useMqttCommand() {
       } catch (err: any) {
         disarmWatchdog('light');
         dispatchAction({ type: 'LIGHT_ROLLBACK' });
+        void triggerHapticFeedback('error');
         return { success: false, error: err.message };
       }
     },
@@ -96,6 +100,8 @@ export function useMqttCommand() {
       try {
         // 4. Optimistic FSM update
         dispatchAction({ type: 'DOOR_CMD_SENT', targetState: targetCmd });
+        // Haptic tick on command dispatch (never throws, no unhandled rejection)
+        void triggerHapticFeedback('medium');
 
         // 5. Arm Watchdog timer (4000ms)
         armWatchdog('door', {
@@ -116,6 +122,7 @@ export function useMqttCommand() {
       } catch (err: any) {
         disarmWatchdog('door');
         dispatchAction({ type: 'DOOR_JAM_RESET' });
+        void triggerHapticFeedback('error');
         return { success: false, error: err.message };
       }
     },

@@ -17,12 +17,18 @@ import { AppIcons } from '../components/common/AppIcons';
 import { LiveStatusDot } from '../components/common/LiveStatusDot';
 import { radius, spacing } from '@repo/design-tokens';
 import { RfidCardView } from '@repo/contracts';
-import { ServerApiClient, ServerApiError } from '../services/serverApiClient';
+import { ServerApiClient, ServerApiError, buildServerBaseUrl } from '../services/serverApiClient';
+import { scheduleLocalNotification, triggerHapticFeedback } from '../services/notificationService';
 
 const STORAGE_NOTIF_PREFIX = 'SMARTHOME_NOTIF_CFG_';
 const STORAGE_GUIDE_KEY = 'esp32_guide_dismissed';
 
-export const SettingsScreen: React.FC = () => {
+export interface SettingsScreenProps {
+  /** Fired by the "Test Notification" button (wired to AppRoot toast state). */
+  onTestNotification?: () => void;
+}
+
+export const SettingsScreen: React.FC<SettingsScreenProps> = ({ onTestNotification } = {}) => {
   const { brokerConfig, isConnected, connect, disconnect } = useMqtt();
   const { theme, isDarkMode } = useTheme();
   const { t } = useI18n();
@@ -67,9 +73,18 @@ export const SettingsScreen: React.FC = () => {
     };
   });
 
+  // Guard every async setState against "update after unmount".
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   useEffect(() => {
     AsyncStorage.getItem(`${STORAGE_NOTIF_PREFIX}STATE`).then((data) => {
-      if (data) {
+      if (data && mountedRef.current) {
         try {
           setNotifCfg(JSON.parse(data));
         } catch (_) {}
@@ -77,13 +92,14 @@ export const SettingsScreen: React.FC = () => {
     });
 
     AsyncStorage.getItem(STORAGE_GUIDE_KEY).then((data) => {
-      if (data === 'true') {
+      if (data === 'true' && mountedRef.current) {
         setShowGuide(false);
       }
     });
   }, []);
 
   const toggleNotif = (key: keyof typeof notifCfg) => {
+    void triggerHapticFeedback('light');
     setNotifCfg((prev: any) => {
       const updated = { ...prev, [key]: !prev[key] };
       const str = JSON.stringify(updated);
@@ -125,7 +141,7 @@ export const SettingsScreen: React.FC = () => {
   const rfidClientRef = useRef<ServerApiClient | null>(null);
   useEffect(() => {
     rfidClientRef.current = new ServerApiClient({
-      baseUrl: `http://${(serverHost || '127.0.0.1').trim()}:5000`,
+      baseUrl: buildServerBaseUrl(serverHost),
     });
   }, [serverHost]);
 
@@ -134,8 +150,10 @@ export const SettingsScreen: React.FC = () => {
     setRfidError(null);
     try {
       const cards = await rfidClientRef.current?.listRfidCards();
+      if (!mountedRef.current) return;
       setRfidCards(cards ?? []);
     } catch (error) {
+      if (!mountedRef.current) return;
       setRfidCards([]);
       // Network failures (no HTTP status) show the translated notice; HTTP
       // errors show the server-provided message.
@@ -145,7 +163,9 @@ export const SettingsScreen: React.FC = () => {
           : t('wlLoadError')
       );
     } finally {
-      setRfidLoading(false);
+      if (mountedRef.current) {
+        setRfidLoading(false);
+      }
     }
   }, [t]);
 
@@ -176,11 +196,13 @@ export const SettingsScreen: React.FC = () => {
         ownerName: ownerName || undefined,
         isActive: true,
       });
+      if (!mountedRef.current) return;
       setRfidUid('');
       setRfidCardName('');
       setRfidOwnerName('');
       await loadRfidCards();
     } catch (error) {
+      if (!mountedRef.current) return;
       // Server validation errors (invalid hex, duplicate 409) surface inline;
       // network failures show the translated notice.
       setRfidFormError(
@@ -189,7 +211,9 @@ export const SettingsScreen: React.FC = () => {
           : t('wlLoadError')
       );
     } finally {
-      setRfidSubmitting(false);
+      if (mountedRef.current) {
+        setRfidSubmitting(false);
+      }
     }
   };
 
@@ -199,10 +223,12 @@ export const SettingsScreen: React.FC = () => {
       const result = await rfidClientRef.current?.updateRfidCard(card.uid, {
         isActive: !card.isActive,
       });
+      if (!mountedRef.current) return;
       if (result?.card) {
         setRfidCards((prev) => prev.map((c) => (c.uid === card.uid ? result.card : c)));
       }
     } catch (error) {
+      if (!mountedRef.current) return;
       setRfidError(
         error instanceof ServerApiError && error.status !== undefined
           ? error.message
@@ -215,14 +241,32 @@ export const SettingsScreen: React.FC = () => {
     setRfidError(null);
     try {
       await rfidClientRef.current?.deleteRfidCard(card.uid);
+      if (!mountedRef.current) return;
       setRfidCards((prev) => prev.filter((c) => c.uid !== card.uid));
     } catch (error) {
+      if (!mountedRef.current) return;
       setRfidError(
         error instanceof ServerApiError && error.status !== undefined
           ? error.message
           : t('wlLoadError')
       );
     }
+  };
+
+  // "Trigger Test Notification" button: prefer the AppRoot-provided callback
+  // (wired to the global toast); fall back to a direct OS notification so the
+  // button still works when the screen renders standalone.
+  const handleTestNotificationPress = () => {
+    if (onTestNotification) {
+      onTestNotification();
+      return;
+    }
+    void scheduleLocalNotification({
+      title: t('notifPopupTestTitle'),
+      body: t('notifPopupTestDesc'),
+      data: { prefKey: 'test', type: 'info' },
+    });
+    void triggerHapticFeedback('success');
   };
 
   return (
@@ -439,6 +483,7 @@ export const SettingsScreen: React.FC = () => {
             <Switch
               value={notifCfg.doorToggle}
               onValueChange={() => toggleNotif('doorToggle')}
+              testID="notif-switch-doorToggle"
               thumbColor={notifCfg.doorToggle ? '#2563EB' : '#9CA3AF'}
             />
           </View>
@@ -455,7 +500,42 @@ export const SettingsScreen: React.FC = () => {
             <Switch
               value={notifCfg.lightToggle}
               onValueChange={() => toggleNotif('lightToggle')}
+              testID="notif-switch-lightToggle"
               thumbColor={notifCfg.lightToggle ? '#2563EB' : '#9CA3AF'}
+            />
+          </View>
+
+          <View style={styles.toggleRow}>
+            <View style={styles.toggleInfo}>
+              <Text style={[styles.toggleTitle, { color: theme.textPrimary }]}>
+                {t('notifSecurityAckTitle')}
+              </Text>
+              <Text style={[styles.toggleSub, { color: theme.textSecondary }]}>
+                {t('notifSecurityAckSub')}
+              </Text>
+            </View>
+            <Switch
+              value={notifCfg.securityAck}
+              onValueChange={() => toggleNotif('securityAck')}
+              testID="notif-switch-securityAck"
+              thumbColor={notifCfg.securityAck ? '#2563EB' : '#9CA3AF'}
+            />
+          </View>
+
+          <View style={styles.toggleRow}>
+            <View style={styles.toggleInfo}>
+              <Text style={[styles.toggleTitle, { color: theme.textPrimary }]}>
+                {t('notifBrokerStatusTitle')}
+              </Text>
+              <Text style={[styles.toggleSub, { color: theme.textSecondary }]}>
+                {t('notifBrokerStatusSub')}
+              </Text>
+            </View>
+            <Switch
+              value={notifCfg.brokerStatus}
+              onValueChange={() => toggleNotif('brokerStatus')}
+              testID="notif-switch-brokerStatus"
+              thumbColor={notifCfg.brokerStatus ? '#2563EB' : '#9CA3AF'}
             />
           </View>
 
@@ -478,7 +558,25 @@ export const SettingsScreen: React.FC = () => {
             <Switch
               value={notifCfg.deniedAlert}
               onValueChange={() => toggleNotif('deniedAlert')}
+              testID="notif-switch-deniedAlert"
               thumbColor={notifCfg.deniedAlert ? '#EF4444' : '#9CA3AF'}
+            />
+          </View>
+
+          <View style={styles.toggleRow}>
+            <View style={styles.toggleInfo}>
+              <Text style={[styles.toggleTitle, { color: theme.textPrimary }]}>
+                {t('notifDoorOpenTitle')}
+              </Text>
+              <Text style={[styles.toggleSub, { color: theme.textSecondary }]}>
+                {t('notifDoorOpenSub')}
+              </Text>
+            </View>
+            <Switch
+              value={notifCfg.doorOpen}
+              onValueChange={() => toggleNotif('doorOpen')}
+              testID="notif-switch-doorOpen"
+              thumbColor={notifCfg.doorOpen ? '#EF4444' : '#9CA3AF'}
             />
           </View>
 
@@ -494,6 +592,7 @@ export const SettingsScreen: React.FC = () => {
             <Switch
               value={notifCfg.lwtAlert}
               onValueChange={() => toggleNotif('lwtAlert')}
+              testID="notif-switch-lwtAlert"
               thumbColor={notifCfg.lwtAlert ? '#EF4444' : '#9CA3AF'}
             />
           </View>
@@ -510,9 +609,30 @@ export const SettingsScreen: React.FC = () => {
             <Switch
               value={notifCfg.motionAlert}
               onValueChange={() => toggleNotif('motionAlert')}
+              testID="notif-switch-motionAlert"
               thumbColor={notifCfg.motionAlert ? '#F97316' : '#9CA3AF'}
             />
           </View>
+
+          {/* Test Notification launcher (wired to AppRoot toast + OS channel) */}
+          <TouchableOpacity
+            style={[
+              styles.primaryBtn,
+              {
+                backgroundColor: isDarkMode ? '#FFFFFF' : '#111216',
+                borderColor: isDarkMode ? '#FFFFFF' : '#111216',
+                marginTop: spacing.md,
+              },
+            ]}
+            onPress={handleTestNotificationPress}
+            testID="btn-test-notif"
+            activeOpacity={0.8}
+          >
+            <AppIcons.AlertCircle size={16} color={isDarkMode ? '#111216' : '#FFFFFF'} />
+            <Text style={[styles.primaryBtnText, { color: isDarkMode ? '#111216' : '#FFFFFF' }]}>
+              {t('btnTestNotif')}
+            </Text>
+          </TouchableOpacity>
         </View>
 
         {/* Section 4: Authorized RFID Whitelist (dynamic, synced with Web /rules) */}

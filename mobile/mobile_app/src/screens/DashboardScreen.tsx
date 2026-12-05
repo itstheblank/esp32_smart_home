@@ -1,30 +1,84 @@
 import React, { useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity } from 'react-native';
-import { useDevice } from '../context/DeviceContext';
 import { useTheme } from '../context/ThemeContext';
 import { useI18n } from '../context/I18nContext';
+import { triggerHapticFeedback } from '../services/notificationService';
 import { EnergyBanner } from '../components/cards/EnergyBanner';
 import { LightControlCard } from '../components/cards/LightControlCard';
 import { DoorSecurityCard } from '../components/cards/DoorSecurityCard';
 import { MotionRadarCard } from '../components/cards/MotionRadarCard';
 import { RfidAccessCard } from '../components/cards/RfidAccessCard';
 import { spacing, radius } from '@repo/design-tokens';
+import { TranslationKey } from '../constants/translations';
+
+export type DeviceKind = 'light' | 'door' | 'motion' | 'rfid';
+
+export type RoomTabKey = 'all' | 'living' | 'security' | 'bedroom' | 'kitchen';
+
+/**
+ * Room → device-kind metadata. Each tab renders a distinct filtered subset of
+ * the four device cards instead of repeating the same grid on every room.
+ */
+export const ROOM_DEVICES: Record<RoomTabKey, readonly DeviceKind[]> = {
+  all: ['light', 'door', 'motion', 'rfid'],
+  living: ['light', 'motion'],
+  security: ['door', 'motion', 'rfid'],
+  bedroom: ['light'],
+  kitchen: [],
+};
+
+/** Presentation metadata per device kind shown in the room grid. */
+export const DEVICE_ROOM_META: Record<DeviceKind, { titleKey: TranslationKey }> = {
+  light: { titleKey: 'devLightTitle' },
+  door: { titleKey: 'devDoorTitle' },
+  motion: { titleKey: 'devMotionTitle' },
+  rfid: { titleKey: 'devRfidTitle' },
+};
+
+const ROOM_TABS: readonly RoomTabKey[] = ['all', 'living', 'security', 'bedroom', 'kitchen'];
+
+const ROOM_TAB_LABEL_KEYS: Record<RoomTabKey, TranslationKey> = {
+  all: 'tabAll',
+  living: 'tabLiving',
+  security: 'tabSecurity',
+  bedroom: 'tabBedroom',
+  kitchen: 'tabKitchen',
+};
 
 export const DashboardScreen: React.FC = () => {
-  const { esp32Online } = useDevice();
   const { theme, isDarkMode } = useTheme();
   const { t } = useI18n();
 
-  const [activeTab, setActiveTab] = useState<'living' | 'security' | 'bedroom' | 'kitchen'>(
-    'living'
-  );
+  const [activeTab, setActiveTab] = useState<RoomTabKey>('all');
 
-  const tabs = [
-    { key: 'living', label: t('tabLiving') },
-    { key: 'security', label: t('tabSecurity') },
-    { key: 'bedroom', label: t('tabBedroom') },
-    { key: 'kitchen', label: t('tabKitchen') },
-  ] as const;
+  const handleSelectTab = (tab: RoomTabKey) => {
+    if (tab === activeTab) return;
+    setActiveTab(tab);
+    void triggerHapticFeedback('light');
+  };
+
+  const renderDeviceCard = (kind: DeviceKind) => {
+    switch (kind) {
+      case 'light':
+        return <LightControlCard key={kind} />;
+      case 'door':
+        return <DoorSecurityCard key={kind} />;
+      case 'motion':
+        return <MotionRadarCard key={kind} />;
+      case 'rfid':
+        return <RfidAccessCard key={kind} />;
+      default:
+        return null;
+    }
+  };
+
+  const visibleDevices = ROOM_DEVICES[activeTab];
+
+  // Render the filtered cards cleanly in 2-column grid rows.
+  const deviceRows: DeviceKind[][] = [];
+  for (let i = 0; i < visibleDevices.length; i += 2) {
+    deviceRows.push(visibleDevices.slice(i, i + 2));
+  }
 
   return (
     <View style={[styles.container, { backgroundColor: theme.appBackground }]}>
@@ -42,12 +96,13 @@ export const DashboardScreen: React.FC = () => {
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.tabsContainer}
         >
-          {tabs.map((tab) => {
-            const isActive = activeTab === tab.key;
+          {ROOM_TABS.map((tab) => {
+            const isActive = activeTab === tab;
             return (
               <TouchableOpacity
-                key={tab.key}
-                onPress={() => setActiveTab(tab.key)}
+                key={tab}
+                testID={`room-tab-${tab}`}
+                onPress={() => handleSelectTab(tab)}
                 style={[
                   styles.tabChip,
                   {
@@ -71,23 +126,39 @@ export const DashboardScreen: React.FC = () => {
                     },
                   ]}
                 >
-                  {tab.label}
+                  {t(ROOM_TAB_LABEL_KEYS[tab])}
                 </Text>
               </TouchableOpacity>
             );
           })}
         </ScrollView>
 
-        {/* 2-Column Device Cards Grid */}
-        <View style={styles.gridRow}>
-          <LightControlCard />
-          <DoorSecurityCard />
-        </View>
-
-        <View style={styles.gridRow}>
-          <MotionRadarCard />
-          <RfidAccessCard />
-        </View>
+        {/* 2-Column Device Cards Grid, filtered by the active room tab */}
+        {deviceRows.length === 0 ? (
+          <View
+            testID="room-empty-state"
+            style={[
+              styles.emptyRoomCard,
+              {
+                backgroundColor: theme.surfaceCard,
+                borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)',
+              },
+            ]}
+          >
+            <Text style={[styles.emptyRoomTitle, { color: theme.textPrimary }]}>
+              {t('roomEmptyTitle')}
+            </Text>
+            <Text style={[styles.emptyRoomSub, { color: theme.textSecondary }]}>
+              {t('roomEmptySub')}
+            </Text>
+          </View>
+        ) : (
+          deviceRows.map((row) => (
+            <View key={`${activeTab}-${row[0]}`} style={styles.gridRow}>
+              {row.map((kind) => renderDeviceCard(kind))}
+            </View>
+          ))
+        )}
       </ScrollView>
     </View>
   );
@@ -121,5 +192,23 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
     marginBottom: spacing.md,
     gap: 12,
+  },
+  emptyRoomCard: {
+    marginHorizontal: spacing.lg,
+    padding: spacing.lg,
+    paddingVertical: spacing.xl,
+    borderRadius: radius.xl,
+    borderWidth: 1,
+    alignItems: 'center',
+    gap: spacing.xs,
+  },
+  emptyRoomTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  emptyRoomSub: {
+    fontSize: 12,
+    textAlign: 'center',
   },
 });

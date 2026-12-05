@@ -19,7 +19,8 @@ vi.mock('expo-font', () => ({
 }));
 
 const mockBox = (name: string) => {
-  const Comp = ({ children }: any) => React.createElement('div', { 'data-rn': name }, children);
+  const Comp = ({ children, ...rest }: any) =>
+    React.createElement('div', { 'data-rn': name, 'data-testid': rest.testID }, children);
   Comp.displayName = name;
   return Comp;
 };
@@ -152,5 +153,29 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
     clear: vi.fn(async () => {
       memoryStore.clear();
     }),
+  },
+}));
+
+// Clean default mocks for the native notification / haptics bridges
+// (Phase 4 - Task 3). Individual tests re-configure these via vi.mocked().
+vi.mock('expo-notifications', () => ({
+  setNotificationHandler: vi.fn(),
+  getPermissionsAsync: vi.fn(async () => ({ granted: true, status: 'granted' })),
+  requestPermissionsAsync: vi.fn(async () => ({ granted: true, status: 'granted' })),
+  scheduleNotificationAsync: vi.fn(async () => 'mock-notification-id'),
+  cancelScheduledNotificationAsync: vi.fn(async () => undefined),
+}));
+
+vi.mock('expo-haptics', () => ({
+  notificationAsync: vi.fn(async () => undefined),
+  impactAsync: vi.fn(async () => undefined),
+  selectionAsync: vi.fn(async () => undefined),
+  NotificationFeedbackType: { Success: 'success', Warning: 'warning', Error: 'error' },
+  ImpactFeedbackStyle: {
+    Light: 'light',
+    Medium: 'medium',
+    Heavy: 'heavy',
+    Rigid: 'rigid',
+    Soft: 'soft',
   },
 }));

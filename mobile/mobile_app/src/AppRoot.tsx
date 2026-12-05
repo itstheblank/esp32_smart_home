@@ -30,10 +30,18 @@ import { FloatingDockBar, TabType } from './components/navigation/FloatingDockBa
 import { InAppNotificationToast } from './components/common/InAppNotificationToast';
 import { ServerApiClient, buildServerBaseUrl } from './services/serverApiClient';
 import { SERVER_HISTORY_FETCH_LIMIT } from './services/serverLogMapper';
+import {
+  scheduleLocalNotification,
+  triggerHapticFeedback,
+  HapticFeedbackKind,
+} from './services/notificationService';
 
 const STORAGE_UNLOCKED_KEY = 'APP_IS_UNLOCKED';
 const STORAGE_TAB_KEY = 'APP_CURRENT_TAB';
 const STORAGE_NOTIF_STATE_KEY = 'SMARTHOME_NOTIF_CFG_STATE';
+
+/** Continuous door-open duration before the reminder notification fires. */
+export const DOOR_OPEN_REMINDER_MS = 60_000;
 
 const SERVER_TAB_KEYS: TabType[] = ['home', 'events', 'rules', 'settings'];
 
@@ -93,7 +101,15 @@ interface ToastState {
   description: string;
 }
 
-function MainApp() {
+/** Toast severity → haptic kind mapping (info toasts use a light tap). */
+const TOAST_HAPTIC_KIND: Record<ToastState['type'], HapticFeedbackKind> = {
+  error: 'error',
+  warning: 'warning',
+  success: 'success',
+  info: 'light',
+};
+
+export function MainApp() {
   // Synchronous web hydration to prevent Splash Screen flashing on refresh
   const [isUnlocked, setIsUnlocked] = useState<boolean>(() => {
     if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
@@ -111,7 +127,15 @@ function MainApp() {
 
   const { isDarkMode, theme } = useTheme();
   const { isConnected, brokerConfig } = useMqtt();
-  const { lightState, doorState, motionState, lastAccessEvent, esp32Online, doorFsm } = useDevice();
+  const {
+    lightState,
+    doorState,
+    motionState,
+    lastAccessEvent,
+    esp32Online,
+    doorFsm,
+    isSecurityAlert,
+  } = useDevice();
   const { appendLog, hydrateLogsFromServer } = useAppLogs();
   const { t } = useI18n();
 
@@ -176,10 +200,21 @@ function MainApp() {
 
   const showToastIfEnabled = useCallback(
     (prefKey: keyof NotifPreferences, nextToast: Omit<ToastState, 'visible'>) => {
+      // Single delivery path: in-app toast always shows, plus a best-effort OS
+      // notification + haptic tick (both silently no-op on web / denial).
+      const deliverToast = () => {
+        setToast({ visible: true, ...nextToast });
+        void scheduleLocalNotification({
+          title: nextToast.title,
+          body: nextToast.description,
+          data: { prefKey, type: nextToast.type },
+        });
+        void triggerHapticFeedback(TOAST_HAPTIC_KIND[nextToast.type]);
+      };
       const webPrefs = readWebNotifPrefs();
       if (webPrefs) {
         if (webPrefs[prefKey] !== false) {
-          setToast({ visible: true, ...nextToast });
+          deliverToast();
         }
         return;
       }
@@ -188,12 +223,12 @@ function MainApp() {
           if (!mountedRef.current) return;
           const prefs = parseNotifPrefs(saved);
           if (prefs[prefKey] !== false) {
-            setToast({ visible: true, ...nextToast });
+            deliverToast();
           }
         })
         .catch(() => {
           if (!mountedRef.current) return;
-          setToast({ visible: true, ...nextToast });
+          deliverToast();
         });
     },
     []
@@ -346,6 +381,58 @@ function MainApp() {
     }
   }, [isConnected, appendLog, showToastIfEnabled, t]);
 
+  // Watch for Security Alert acknowledged (SystemAuditCard "resolve" tap):
+  // fire a clearance confirmation toast when the alert transitions true -> false.
+  const prevIsSecurityAlertRef = useRef(isSecurityAlert);
+  useEffect(() => {
+    if (isSecurityAlert !== prevIsSecurityAlertRef.current) {
+      const wasAlert = prevIsSecurityAlertRef.current;
+      prevIsSecurityAlertRef.current = isSecurityAlert;
+      if (wasAlert && !isSecurityAlert) {
+        appendLog('SECURITY', 'INFO', 'LOG_SECURITY_ACK', {}, 'smarthome/logs');
+        showToastIfEnabled('securityAck', {
+          type: 'success',
+          title: t('notifPopupSecurityAckTitle'),
+          description: t('notifPopupSecurityAckDesc'),
+        });
+      }
+    }
+  }, [isSecurityAlert, appendLog, showToastIfEnabled, t]);
+
+  // 60s Door-Open Reminder: while the door FSM stays OPEN continuously, fire a
+  // warning toast + OS notification once. Closing the door (CLOSED /
+  // PENDING_CLOSE / JAMMED) or unmounting before the deadline cancels the timer.
+  useEffect(() => {
+    if (doorFsm !== 'OPEN') {
+      return;
+    }
+    const reminderTimer = setTimeout(() => {
+      showToastIfEnabled('doorOpen', {
+        type: 'warning',
+        title: t('notifPopupDoorOpenTitle'),
+        description: t('notifPopupDoorOpenDesc'),
+      });
+      appendLog('DOOR', 'WARN', 'LOG_DOOR_OPEN_REMINDER');
+    }, DOOR_OPEN_REMINDER_MS);
+    return () => clearTimeout(reminderTimer);
+  }, [doorFsm, showToastIfEnabled, t, appendLog]);
+
+  // Test Notification: fires from the Settings "btnTestNotif" button.
+  const handleTestNotification = useCallback(() => {
+    setToast({
+      visible: true,
+      type: 'info',
+      title: t('notifPopupTestTitle'),
+      description: t('notifPopupTestDesc'),
+    });
+    void scheduleLocalNotification({
+      title: t('notifPopupTestTitle'),
+      body: t('notifPopupTestDesc'),
+      data: { prefKey: 'test', type: 'info' },
+    });
+    void triggerHapticFeedback('success');
+  }, [t]);
+
   // Server History Sync: hydrate the Events screen from GET /api/logs on
   // startup and whenever the broker host changes. Failures stay silent so
   // offline / broker-only mode keeps working (local ring buffer unaffected).
@@ -397,7 +484,9 @@ function MainApp() {
           />
         )}
         {currentTab === 'rules' && <RulesScreen />}
-        {currentTab === 'settings' && <SettingsScreen />}
+        {currentTab === 'settings' && (
+          <SettingsScreen onTestNotification={handleTestNotification} />
+        )}
       </View>
 
       {/* Bottom Floating Dock Bar */}
