@@ -289,7 +289,6 @@ describe('Credential leak guards (Task 4)', () => {
       const allCalls = consoleSpies.flatMap((spy) =>
         spy.mock.calls.map((c) => c.map(String).join(' '))
       );
-      expect(allCalls.length).toBeGreaterThanOrEqual(0); // spies active; assert below
       for (const line of allCalls) {
         expect(line).not.toContain(MQTT_PASSWORD);
         expect(line).not.toContain(API_TOKEN);

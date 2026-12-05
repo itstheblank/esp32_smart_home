@@ -53,6 +53,13 @@ render_acl() {
             ;;
     esac
     mv "$ACTIVE_ACL.tmp" "$ACTIVE_ACL"
+    # The EMQX node runs as the unprivileged "emqx" user while this wrapper
+    # runs as root: the rendered ACL must stay world-readable (the auth branch
+    # sets umask 077, which would otherwise leave a root-owned 0600 file).
+    chmod 0644 "$ACTIVE_ACL"
+    if [ "$(id -u)" = "0" ]; then
+        chown emqx:emqx "$ACTIVE_ACL" 2>/dev/null || true
+    fi
     log "ACL profile '$profile' rendered to $ACTIVE_ACL"
 }
 
@@ -106,6 +113,10 @@ authentication = [
     backend = built_in_database
     user_id_type = username
     bootstrap_file = "$BOOTSTRAP_CSV"
+    # The bootstrap CSV carries 4 columns (user_id,password_hash,salt,
+    # is_superuser): without an explicit bootstrap_type EMQX defaults to
+    # "plain" and fails to parse the hashed rows.
+    bootstrap_type = hash
     password_hash_algorithm {
       name = sha256
       salt_position = suffix

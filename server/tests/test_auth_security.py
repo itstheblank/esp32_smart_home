@@ -484,6 +484,21 @@ class TestAclConfStructuralSanity:
         assert "EMQX_AUTHORIZATION__NO_MATCH" in script
         assert "/usr/bin/docker-entrypoint.sh" in script
 
+    def test_entrypoint_bootstrap_declares_hash_type(self):
+        # The generated bootstrap CSV has 4 columns (user_id,password_hash,
+        # salt,is_superuser): the authenticator HOCON must declare
+        # bootstrap_type = hash or EMQX falls back to "plain" parsing.
+        script = (REPO_ROOT / "docker" / "emqx" / "entrypoint.sh").read_text(encoding="utf-8")
+        assert "bootstrap_type = hash" in script
+
+    def test_entrypoint_keeps_rendered_acl_readable_by_emqx(self):
+        # The entrypoint runs as root while EMQX runs as the "emqx" user and
+        # the auth branch sets umask 077: the rendered acl.conf must end up
+        # readable (0644 / emqx:emqx), not a root-only 0600 file.
+        script = (REPO_ROOT / "docker" / "emqx" / "entrypoint.sh").read_text(encoding="utf-8")
+        assert "chmod 0644 \"$ACTIVE_ACL\"" in script
+        assert "chown emqx:emqx \"$ACTIVE_ACL\"" in script
+
     def test_compose_defaults_are_backwards_compatible(self):
         compose = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
         assert "EMQX_AUTH_ENABLED=${EMQX_AUTH_ENABLED:-false}" in compose

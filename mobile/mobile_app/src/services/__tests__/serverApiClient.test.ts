@@ -298,3 +298,70 @@ describe('ServerApiClient — construction', () => {
     expect(calls[0].input).toBe('http://h:5000/api/rules');
   });
 });
+
+describe('ServerApiClient — Bearer token (Task 4)', () => {
+  it('attaches Authorization: Bearer header on requests when authToken is set', async () => {
+    const { fetchFn, calls } = makeFetch(() => jsonResponse({ status: 'ok' }));
+    const client = new ServerApiClient({
+      baseUrl: 'http://192.168.1.50:5000',
+      authToken: '  task4-token  ',
+      fetchFn,
+    });
+
+    await client.clearServerLogs();
+
+    expect(calls).toHaveLength(1);
+    // The token is trimmed once at construction before reaching the header.
+    expect(calls[0].init?.headers).toMatchObject({ Authorization: 'Bearer task4-token' });
+  });
+
+  it('omits the Authorization header when authToken is empty or undefined', async () => {
+    const { fetchFn, calls } = makeFetch(() => jsonResponse([]));
+    const client = new ServerApiClient({ baseUrl: 'http://192.168.1.50:5000', fetchFn });
+
+    await client.listRules();
+
+    const headers = (calls[0].init?.headers ?? {}) as Record<string, string>;
+    expect(headers['Authorization']).toBeUndefined();
+    expect(headers['Content-Type']).toBeUndefined();
+  });
+
+  it('attaches the token on GET, POST, PUT and DELETE alike', async () => {
+    const { fetchFn, calls } = makeFetch(() => jsonResponse({ status: 'ok' }));
+    const client = new ServerApiClient({
+      baseUrl: 'http://192.168.1.50:5000',
+      authToken: 'tok',
+      fetchFn,
+    });
+
+    await client.listRfidCards();
+    await client.createRule({
+      name: 'r',
+      enabled: true,
+      match: { device: 'MOTION_SENSOR', id: null },
+      conditions: [],
+      actions: [{ type: 'notify', message: 'm' }],
+    });
+    await client.updateRule('r1', { name: 'r2' });
+    await client.deleteRule('r1');
+
+    expect(calls.map((c) => c.init?.method ?? 'GET')).toEqual(['GET', 'POST', 'PUT', 'DELETE']);
+    for (const call of calls) {
+      expect(call.init?.headers).toMatchObject({ Authorization: 'Bearer tok' });
+    }
+  });
+
+  it('never echoes the token in thrown error messages', async () => {
+    const { fetchFn } = makeFetch(() =>
+      jsonResponse({ status: 'error', message: 'Unauthorized' }, 401)
+    );
+    const client = new ServerApiClient({
+      baseUrl: 'http://192.168.1.50:5000',
+      authToken: 'super-secret-token',
+      fetchFn,
+    });
+
+    await expect(client.clearServerLogs()).rejects.toThrow(/Unauthorized/);
+    await expect(client.clearServerLogs()).rejects.not.toThrow(/super-secret-token/);
+  });
+});
