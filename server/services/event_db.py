@@ -101,6 +101,21 @@ def _load_json(text: str, fallback: Any) -> Any:
         return fallback
 
 
+def _validate_positive_float(value: Any, name: str) -> float:
+    """Coerces `value` to a finite positive float; raises ValueError otherwise.
+
+    Rejects bools (bool is an int subclass), non-numbers, NaN/Infinity and
+    non-positive magnitudes so energy math can never divide by zero or emit
+    non-finite JSON.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"Invalid '{name}' parameter: must be a positive finite number")
+    as_float = float(value)
+    if not math.isfinite(as_float) or as_float <= 0.0:
+        raise ValueError(f"Invalid '{name}' parameter: must be a positive finite number")
+    return as_float
+
+
 def parse_since(value: Any) -> float:
     """Parses a `since` filter value into Unix epoch seconds.
 
@@ -331,6 +346,112 @@ class EventDatabase:
             "success": None if success is None else bool(success),
             "data": _load_json(data_json, {}),
             "raw": raw,
+        }
+
+    # ------------------------------------------------------------------ #
+    # Energy telemetry (Phase 4 - Task 5)
+    # ------------------------------------------------------------------ #
+
+    def compute_light_energy_stats(
+        self,
+        now_ts: Optional[float] = None,
+        window_hours: float = 24.0,
+        power_watts: float = 10.0,
+        device_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Integrates LIGHT ON/OFF log intervals into duty-cycle / energy stats.
+
+        The light state is reconstructed from the persisted event log: the
+        latest successful ON/OFF transition *before* `window_start` seeds the
+        initial state (so a light switched on yesterday still accumulates
+        energy today), then every in-window transition switches the state at
+        its timestamp. Returns camelCase keys matching the mobile
+        `EnergyStats` interface served by `GET /api/stats/energy`.
+
+        Raises ValueError for non-positive or non-finite `window_hours` /
+        `power_watts` so bad caller input never produces silent zero stats.
+        """
+        window_hours_f = _validate_positive_float(window_hours, "window_hours")
+        power_watts_f = _validate_positive_float(power_watts, "power_watts")
+        if now_ts is not None:
+            end_ts = _validate_positive_float(now_ts, "now_ts")
+        else:
+            end_ts = time.time()
+
+        window_seconds = window_hours_f * 3600.0
+        window_start = end_ts - window_seconds
+
+        device_clause = ""
+        params_common: List[Any] = []
+        if device_id is not None:
+            # `device_id_json` stores the JSON-encoded id (int 1 vs str "");
+            # filtering by its serialized form only when explicitly requested
+            # keeps the aggregate across all instances the default behavior.
+            device_clause = " AND device_id_json = ?"
+            params_common.append(_dump_json(device_id, ""))
+
+        with self._lock:
+            prior_row = self._conn.execute(
+                "SELECT action FROM events"
+                " WHERE device = 'LIGHT' AND action IN ('ON', 'OFF')"
+                " AND (success IS NULL OR success = 1) AND ts < ?"
+                f"{device_clause}"
+                " ORDER BY ts DESC, id DESC LIMIT 1",
+                [window_start, *params_common],
+            ).fetchone()
+
+            window_rows = self._conn.execute(
+                "SELECT ts, action FROM events"
+                " WHERE device = 'LIGHT' AND action IN ('ON', 'OFF')"
+                " AND (success IS NULL OR success = 1)"
+                " AND ts >= ? AND ts <= ?"
+                f"{device_clause}"
+                " ORDER BY ts ASC, id ASC",
+                [window_start, end_ts, *params_common],
+            ).fetchall()
+
+            has_data_row = self._conn.execute(
+                "SELECT 1 FROM events"
+                " WHERE device = 'LIGHT' AND action IN ('ON', 'OFF')"
+                " AND (success IS NULL OR success = 1)"
+                f"{device_clause}"
+                " LIMIT 1",
+                params_common,
+            ).fetchone()
+
+        # Seed with the prior state so a light already ON before the window
+        # keeps accumulating energy from window_start.
+        is_on = bool(prior_row is not None and prior_row[0] == "ON")
+        cursor = window_start
+        on_seconds = 0.0
+        for row_ts, action in window_rows:
+            ts = float(row_ts)
+            if is_on:
+                on_seconds += max(0.0, ts - cursor)
+            is_on = action == "ON"
+            cursor = ts
+        if is_on:
+            # Still ON at the end of the window: integrate up to end_ts.
+            on_seconds += max(0.0, end_ts - cursor)
+
+        # Out-of-order / future timestamps can never produce negative or
+        # oversized totals.
+        on_seconds = min(window_seconds, max(0.0, on_seconds))
+        duty_cycle_percent = round((on_seconds / window_seconds) * 100.0, 2)
+        estimated_wh = round((on_seconds / 3600.0) * power_watts_f, 3)
+        has_data = has_data_row is not None
+        light_state = ("ON" if is_on else "OFF") if has_data else "UNKNOWN"
+
+        return {
+            "windowHours": round(window_hours_f, 2),
+            "onSeconds": round(on_seconds, 2),
+            "windowSeconds": round(window_seconds, 2),
+            "dutyCyclePercent": duty_cycle_percent,
+            "estimatedWh": estimated_wh,
+            "powerWatts": power_watts_f,
+            "lightState": light_state,
+            "sampleCount": len(window_rows),
+            "hasData": has_data,
         }
 
     # ------------------------------------------------------------------ #

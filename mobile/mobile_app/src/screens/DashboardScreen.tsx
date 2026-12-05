@@ -8,6 +8,8 @@ import { LightControlCard } from '../components/cards/LightControlCard';
 import { DoorSecurityCard } from '../components/cards/DoorSecurityCard';
 import { MotionRadarCard } from '../components/cards/MotionRadarCard';
 import { RfidAccessCard } from '../components/cards/RfidAccessCard';
+import { AppIcons } from '../components/common/AppIcons';
+import { VoiceCommandModal } from '../components/common/VoiceCommandModal';
 import { spacing, radius } from '@repo/design-tokens';
 import { TranslationKey } from '../constants/translations';
 
@@ -50,10 +52,16 @@ export const DashboardScreen: React.FC = () => {
   const { t } = useI18n();
 
   const [activeTab, setActiveTab] = useState<RoomTabKey>('all');
+  const [voiceModalVisible, setVoiceModalVisible] = useState(false);
 
   const handleSelectTab = (tab: RoomTabKey) => {
     if (tab === activeTab) return;
     setActiveTab(tab);
+    void triggerHapticFeedback('light');
+  };
+
+  const handleOpenVoiceModal = () => {
+    setVoiceModalVisible(true);
     void triggerHapticFeedback('light');
   };
 
@@ -90,48 +98,69 @@ export const DashboardScreen: React.FC = () => {
         {/* Energy Saving Banner */}
         <EnergyBanner />
 
-        {/* Room Filter Pills */}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.tabsContainer}
-        >
-          {ROOM_TABS.map((tab) => {
-            const isActive = activeTab === tab;
-            return (
-              <TouchableOpacity
-                key={tab}
-                testID={`room-tab-${tab}`}
-                onPress={() => handleSelectTab(tab)}
-                style={[
-                  styles.tabChip,
-                  {
-                    backgroundColor: isActive
-                      ? isDarkMode
-                        ? '#FFFFFF'
-                        : '#111216'
-                      : isDarkMode
-                        ? 'rgba(255, 255, 255, 0.06)'
-                        : 'rgba(0, 0, 0, 0.04)',
-                  },
-                ]}
-                activeOpacity={0.7}
-              >
-                <Text
+        {/* Room Filter Pills + Voice Command Mic Trigger */}
+        <View style={styles.filterRow}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.tabsContainer}
+          >
+            {ROOM_TABS.map((tab) => {
+              const isActive = activeTab === tab;
+              return (
+                <TouchableOpacity
+                  key={tab}
+                  testID={`room-tab-${tab}`}
+                  onPress={() => handleSelectTab(tab)}
                   style={[
-                    styles.tabChipText,
+                    styles.tabChip,
                     {
-                      color: isActive ? (isDarkMode ? '#111216' : '#FFFFFF') : theme.textSecondary,
-                      fontWeight: isActive ? '700' : '500',
+                      backgroundColor: isActive
+                        ? isDarkMode
+                          ? '#FFFFFF'
+                          : '#111216'
+                        : isDarkMode
+                          ? 'rgba(255, 255, 255, 0.06)'
+                          : 'rgba(0, 0, 0, 0.04)',
                     },
                   ]}
+                  activeOpacity={0.7}
                 >
-                  {t(ROOM_TAB_LABEL_KEYS[tab])}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
+                  <Text
+                    style={[
+                      styles.tabChipText,
+                      {
+                        color: isActive
+                          ? isDarkMode
+                            ? '#111216'
+                            : '#FFFFFF'
+                          : theme.textSecondary,
+                        fontWeight: isActive ? '700' : '500',
+                      },
+                    ]}
+                  >
+                    {t(ROOM_TAB_LABEL_KEYS[tab])}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+
+          {/* Phase 4 - Task 5: voice command trigger */}
+          <TouchableOpacity
+            testID="btn-voice-mic"
+            onPress={handleOpenVoiceModal}
+            style={[
+              styles.micBtn,
+              {
+                backgroundColor: isDarkMode ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.04)',
+              },
+            ]}
+            activeOpacity={0.7}
+          >
+            <AppIcons.Mic size={18} color={theme.textPrimary} />
+          </TouchableOpacity>
+        </View>
 
         {/* 2-Column Device Cards Grid, filtered by the active room tab */}
         {deviceRows.length === 0 ? (
@@ -160,6 +189,9 @@ export const DashboardScreen: React.FC = () => {
           ))
         )}
       </ScrollView>
+
+      {/* Phase 4 - Task 5: voice command modal (mic trigger above) */}
+      <VoiceCommandModal visible={voiceModalVisible} onClose={() => setVoiceModalVisible(false)} />
     </View>
   );
 };
@@ -178,6 +210,19 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
     paddingBottom: spacing.md,
     gap: 8,
+  },
+  filterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  micBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: radius.full,
+    marginRight: spacing.lg,
+    marginLeft: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   tabChip: {
     paddingHorizontal: 16,

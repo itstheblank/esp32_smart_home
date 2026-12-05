@@ -5,6 +5,7 @@
  * Endpoints (server/controllers/api_controller.py):
  *   GET    /api/logs              → ServerLogEntry[]
  *   POST   /api/clear             → { status }
+ *   GET    /api/stats/energy      → EnergyStats
  *   GET    /api/rules             → RuleRecord[]
  *   POST   /api/rules             → { status, rule }
  *   PUT    /api/rules/:id         → { status, rule }
@@ -89,6 +90,38 @@ export interface RfidCardPatch {
 export interface ServerStatusResponse {
   status: string;
   message?: string;
+}
+
+/**
+ * Light energy telemetry served by `GET /api/stats/energy`
+ * (server/services/event_db.py `EventDatabase.compute_light_energy_stats`).
+ */
+export interface EnergyStats {
+  /** Width of the analyzed window in hours (e.g. 24). */
+  windowHours: number;
+  /** Seconds the light was ON inside the window. */
+  onSeconds: number;
+  /** Total window width in seconds (`windowHours * 3600`). */
+  windowSeconds: number;
+  /** Percentage of the window the light was ON (0..100, 2 decimals). */
+  dutyCyclePercent: number;
+  /** Estimated energy consumption in Wh for the window. */
+  estimatedWh: number;
+  /** Assumed device power draw in Watts used for the estimate. */
+  powerWatts: number;
+  /** Reconstructed light state: 'ON', 'OFF', or 'UNKNOWN' with no data. */
+  lightState: 'ON' | 'OFF' | 'UNKNOWN';
+  /** Number of ON/OFF transitions found inside the window. */
+  sampleCount: number;
+  /** False when the server has no usable LIGHT ON/OFF telemetry at all. */
+  hasData: boolean;
+}
+
+export interface EnergyStatsParams {
+  /** Analysis window length in hours (0 < hours <= 168). */
+  hours?: number;
+  /** Assumed device power draw in Watts (0 < watts <= 10000). */
+  watts?: number;
 }
 
 export interface FetchLogsParams {
@@ -255,6 +288,17 @@ export class ServerApiClient {
 
   async clearServerLogs(): Promise<ServerStatusResponse> {
     return this.request<ServerStatusResponse>('/api/clear', { method: 'POST' });
+  }
+
+  // ------------------------------------------------------------------
+  // Energy telemetry
+  // ------------------------------------------------------------------
+  async getEnergyStats(params: EnergyStatsParams = {}): Promise<EnergyStats> {
+    const search = new URLSearchParams();
+    if (params.hours !== undefined) search.set('hours', String(params.hours));
+    if (params.watts !== undefined) search.set('watts', String(params.watts));
+    const query = search.toString();
+    return this.request<EnergyStats>(`/api/stats/energy${query ? `?${query}` : ''}`);
   }
 
   // ------------------------------------------------------------------

@@ -56,7 +56,10 @@ describe('Screen Definitions & Full App Render Verification', () => {
       </TestWrapper>
     );
     expect(html).toContain('Xin chào Limi');
-    expect(html).toContain('+35%');
+    // Phase 4 - Task 5: the hardcoded '+35%' placeholder is replaced by the
+    // honest '-- Wh' fallback until real /api/stats/energy telemetry arrives.
+    expect(html).not.toContain('+35%');
+    expect(html).toContain('-- Wh');
     expect(html).toContain('Đèn Chiếu Sáng');
     expect(html).toContain('Relay / LED (GPIO 4)');
     expect(html).toContain('Cửa Thông Minh');

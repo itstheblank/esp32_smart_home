@@ -16,6 +16,99 @@ def _entry_ts(entry: Dict) -> Optional[float]:
     return None
 
 
+def _entry_success(entry: Dict) -> bool:
+    """True unless the entry explicitly reports a failed action (`success=False`).
+
+    Mirrors the SQLite predicate `(success IS NULL OR success = 1)`: unknown
+    success counts as a real transition, explicit failure does not.
+    """
+    success = entry.get("success")
+    return success is None or bool(success)
+
+
+def _compute_light_energy_in_memory(
+    entries: List[Dict],
+    now_ts: Optional[float],
+    window_hours: float,
+    power_watts: float,
+    device_id: Optional[int],
+) -> Dict:
+    """Integrates LIGHT ON/OFF intervals over in-memory history.
+
+    Mirrors `EventDatabase.compute_light_energy_stats` byte-for-byte so unit
+    tests and non-DB deployments get identical energy stats.
+    """
+    from services.event_db import _validate_positive_float
+
+    window_hours_f = _validate_positive_float(window_hours, "window_hours")
+    power_watts_f = _validate_positive_float(power_watts, "power_watts")
+    end_ts = (
+        _validate_positive_float(now_ts, "now_ts") if now_ts is not None else time.time()
+    )
+
+    window_seconds = window_hours_f * 3600.0
+    window_start = end_ts - window_seconds
+
+    transitions: List[tuple] = []
+    has_data = False
+    prior_action: Optional[str] = None
+    prior_ts: Optional[float] = None
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("device") != "LIGHT":
+            continue
+        if device_id is not None and entry.get("id") != device_id:
+            continue
+        action = entry.get("action")
+        if action not in ("ON", "OFF"):
+            continue
+        if not _entry_success(entry):
+            continue
+        has_data = True
+        ts = _entry_ts(entry)
+        if ts is None:
+            continue
+        if ts < window_start:
+            # Track the latest transition before the window (entries are
+            # stored oldest->newest, so the last hit wins).
+            if prior_ts is None or ts >= prior_ts:
+                prior_action = action
+                prior_ts = ts
+        elif ts <= end_ts:
+            transitions.append((ts, action))
+
+    transitions.sort(key=lambda item: (item[0],))
+
+    is_on = prior_action == "ON"
+    cursor = window_start
+    on_seconds = 0.0
+    for ts, action in transitions:
+        if is_on:
+            on_seconds += max(0.0, ts - cursor)
+        is_on = action == "ON"
+        cursor = ts
+    if is_on:
+        on_seconds += max(0.0, end_ts - cursor)
+
+    on_seconds = min(window_seconds, max(0.0, on_seconds))
+    duty_cycle_percent = round((on_seconds / window_seconds) * 100.0, 2)
+    estimated_wh = round((on_seconds / 3600.0) * power_watts_f, 3)
+    light_state = ("ON" if is_on else "OFF") if has_data else "UNKNOWN"
+
+    return {
+        "windowHours": round(window_hours_f, 2),
+        "onSeconds": round(on_seconds, 2),
+        "windowSeconds": round(window_seconds, 2),
+        "dutyCyclePercent": duty_cycle_percent,
+        "estimatedWh": estimated_wh,
+        "powerWatts": power_watts_f,
+        "lightState": light_state,
+        "sampleCount": len(transitions),
+        "hasData": has_data,
+    }
+
+
 class LogStore:
     """Thread-safe in-memory store for MQTT telemetry and SSE subscriber manager.
 
@@ -178,6 +271,45 @@ class LogStore:
                     self.event_db.clear()
                 except Exception as e:
                     print(f"Event DB clear failed: {e}")
+
+    def get_light_energy_stats(
+        self,
+        now_ts: Optional[float] = None,
+        window_hours: float = 24.0,
+        power_watts: float = 10.0,
+        device_id: Optional[int] = None,
+    ) -> Dict:
+        """Returns LIGHT duty-cycle / estimated-Wh stats (Phase 4 - Task 5).
+
+        Delegates to the persistent `EventDatabase` when one is injected; if
+        the persistent store fails (e.g. the connection was closed), degrades
+        cleanly to the same interval math over the in-memory `_history` so
+        reads never raise. Without an `EventDatabase`, the in-memory path is
+        the primary computation. Invalid parameters raise ValueError before
+        any store access so callers can map them to HTTP 400.
+        """
+        if self.event_db is not None:
+            try:
+                return self.event_db.compute_light_energy_stats(
+                    now_ts=now_ts,
+                    window_hours=window_hours,
+                    power_watts=power_watts,
+                    device_id=device_id,
+                )
+            except ValueError:
+                # Caller input errors must surface (HTTP 400), not fall back.
+                raise
+            except Exception as e:
+                # Degrade to the in-memory window rather than failing the
+                # request when the persistent store is unavailable.
+                print(f"Event DB energy stats failed: {e}")
+
+        with self._lock:
+            history = list(self._history)
+        return _compute_light_energy_in_memory(
+            history, now_ts=now_ts, window_hours=window_hours,
+            power_watts=power_watts, device_id=device_id,
+        )
 
     def subscribe(self) -> queue.Queue:
         """Registers a new SSE client queue."""

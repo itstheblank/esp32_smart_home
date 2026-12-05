@@ -261,6 +261,23 @@ export const translations = {
     notifPopupSecurityAckDesc:
       'Cảnh báo an ninh đã được quản trị viên xác nhận. Hệ thống 100% an toàn!',
     LOG_DOOR_OPEN_REMINDER: 'Cảnh báo: Cửa mở liên tục quá 60 giây mà chưa được đóng!',
+
+    // ENERGY TELEMETRY & VOICE COMMANDS (Phase 4 - Task 5)
+    energyFallbackValue: '-- Wh',
+    energyFallbackSub: 'Chưa có dữ liệu telemetry từ máy chủ',
+    voiceCommandTitle: 'Lệnh Giọng Nói',
+    voiceTapToSpeak: 'Chạm để nói',
+    voiceListening: 'Đang nghe...',
+    voiceSpeechUnavailable: 'Không hỗ trợ giọng nói trên nền tảng này — hãy nhập cụm từ bên dưới',
+    voiceInputPlaceholder: 'Nhập hoặc nói: "bật đèn"...',
+    voiceSubmitBtn: 'Gửi Lệnh',
+    voiceUnrecognized:
+      'Không nhận diện được lệnh. Thử: "bật đèn", "tắt đèn", "mở cửa", "đóng cửa".',
+    voiceDoorConfirmTitle: 'Xác Nhận Mở Cửa',
+    voiceDoorConfirmDesc:
+      'Bạn muốn MỞ KHÓA CỬA? Âm thanh môi trường tuyệt đối KHÔNG thể mở cửa nếu bạn không bấm xác nhận.',
+    voiceConfirmBtn: 'Xác Nhận Mở Cửa',
+    voiceDispatched: 'Đã gửi lệnh qua MQTT',
   },
 
   en: {
@@ -511,6 +528,23 @@ export const translations = {
     notifPopupSecurityAckDesc:
       'Security alert acknowledged by the administrator. System is 100% secure!',
     LOG_DOOR_OPEN_REMINDER: 'Warning: Door has been left open for more than 60 seconds!',
+
+    // ENERGY TELEMETRY & VOICE COMMANDS (Phase 4 - Task 5)
+    energyFallbackValue: '-- Wh',
+    energyFallbackSub: 'No telemetry data from the server yet',
+    voiceCommandTitle: 'Voice Command',
+    voiceTapToSpeak: 'Tap to speak',
+    voiceListening: 'Listening...',
+    voiceSpeechUnavailable: 'Speech input is unavailable on this platform — type the phrase below',
+    voiceInputPlaceholder: 'Type or dictate e.g. "turn on light"...',
+    voiceSubmitBtn: 'Send Command',
+    voiceUnrecognized:
+      'Command not recognized. Try: "turn on light", "light off", "open door", "close door".',
+    voiceDoorConfirmTitle: 'Confirm Door Open',
+    voiceDoorConfirmDesc:
+      'Unlock the door? Ambient audio can NEVER open the door without your explicit confirmation.',
+    voiceConfirmBtn: 'Confirm Open',
+    voiceDispatched: 'Command dispatched via MQTT',
   },
 } as const;
 

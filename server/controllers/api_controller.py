@@ -2,6 +2,7 @@ import base64
 import binascii
 import hmac
 import json
+import math
 import os
 import queue
 import re
@@ -36,6 +37,20 @@ def _parse_query_int(raw: str) -> int:
     if not (raw.isascii() and raw.isdigit()):
         raise ValueError(f"not a plain non-negative integer: {raw!r}")
     return int(raw)
+
+
+def _parse_query_float(raw: str, minimum: float, maximum: float) -> float:
+    """Parses a finite float query parameter and validates `minimum < v <= maximum`.
+
+    float() accepts 'nan'/'inf' and digit separators ('1_0'), so the result
+    is checked with math.isfinite() before the range check; any malformed,
+    non-finite or out-of-range value (including the minimum itself) raises
+    ValueError for the caller to map to HTTP 400.
+    """
+    value = float(raw)
+    if not math.isfinite(value) or value <= minimum or value > maximum:
+        raise ValueError(f"out of range: {raw!r}")
+    return value
 
 
 class ApiController(BaseHTTPRequestHandler):
@@ -315,6 +330,45 @@ class ApiController(BaseHTTPRequestHandler):
                 )
                 return
             self._send_json(200, self.rfid_store.list_cards(), send_body=send_body)
+
+        # 7c. API: Light energy telemetry (Phase 4 - Task 5)
+        elif path == "/api/stats/energy":
+            hours = 24.0
+            hours_raw = query.get("hours", [None])[0]
+            if hours_raw is not None and hours_raw != "":
+                try:
+                    hours = _parse_query_float(hours_raw, minimum=0.0, maximum=168.0)
+                except (TypeError, ValueError):
+                    self._send_json(
+                        400,
+                        {
+                            "status": "error",
+                            "message": "Invalid 'hours' parameter: must be between 0 and 168",
+                        },
+                        send_body=send_body,
+                    )
+                    return
+
+            watts = 10.0
+            watts_raw = query.get("watts", [None])[0]
+            if watts_raw is not None and watts_raw != "":
+                try:
+                    watts = _parse_query_float(watts_raw, minimum=0.0, maximum=10000.0)
+                except (TypeError, ValueError):
+                    self._send_json(
+                        400,
+                        {
+                            "status": "error",
+                            "message": "Invalid 'watts' parameter: must be between 0 and 10000",
+                        },
+                        send_body=send_body,
+                    )
+                    return
+
+            stats = self.log_store.get_light_energy_stats(
+                window_hours=hours, power_watts=watts
+            )
+            self._send_json(200, stats, send_body=send_body)
 
         # 8. API: Server-Sent Events (SSE) Stream
         elif path == "/api/stream":
