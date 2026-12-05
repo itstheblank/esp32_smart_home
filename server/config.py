@@ -70,6 +70,13 @@ class Config:
     CLIENT_ID = "SmartHome_Web_Service"
     MAX_LOG_HISTORY = 300
 
+    # Persistent Event History (SQLite)
+    DB_FILE = os.getenv(
+        "EVENT_DB_FILE",
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "events.db"),
+    )
+    MAX_DB_EVENTS = int(os.getenv("MAX_DB_EVENTS", "10000"))
+
     # Rules Engine
     RULES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "rules.json")
     MAX_RULE_EVENTS = 100

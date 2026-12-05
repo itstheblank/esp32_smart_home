@@ -178,6 +178,38 @@ class TestApiLogs:
             assert status == 400
             assert "limit" in json.loads(body)["message"]
 
+    def test_logs_offset_paginates_in_memory(self, api):
+        store = api["log_store"]
+        store.clear()
+        for i in range(6):
+            store.add_log(_entry(device="LIGHT", dev_id=i))
+        status, _, body = _request(api["base"], "/api/logs?offset=2&limit=2")
+        assert status == 200
+        assert [entry["id"] for entry in json.loads(body)] == [3, 2]
+
+    def test_logs_since_epoch_in_memory(self, api):
+        store = api["log_store"]
+        store.clear()
+        for i in range(5):
+            entry = _entry(device="LIGHT", dev_id=i)
+            entry["ts"] = 1000.0 + i
+            store.add_log(entry)
+        status, _, body = _request(api["base"], "/api/logs?since=1002")
+        assert status == 200
+        assert [entry["id"] for entry in json.loads(body)] == [4, 3, 2]
+
+    def test_logs_invalid_offset_rejected(self, api):
+        for bad in ("-1", "abc", "1.5"):
+            status, _, body = _request(api["base"], f"/api/logs?offset={bad}")
+            assert status == 400
+            assert "offset" in json.loads(body)["message"]
+
+    def test_logs_invalid_since_rejected(self, api):
+        for bad in ("not-a-timestamp", "-5"):
+            status, _, body = _request(api["base"], f"/api/logs?since={bad}")
+            assert status == 400
+            assert "since" in json.loads(body)["message"]
+
 
 class TestPostCmd:
     def test_valid_command_dispatched(self, api):

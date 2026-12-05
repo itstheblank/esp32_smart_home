@@ -1,0 +1,304 @@
+"""Persistent SQLite-backed event history for MQTT telemetry.
+
+`EventDatabase` stores every log entry in a WAL-mode SQLite database so the
+dashboard can page through the *full* history (not just the in-memory
+`LogStore` window) and history survives server restarts.
+
+Concurrency: the ThreadingHTTPServer request threads and the Paho MQTT
+callback thread all funnel through one `check_same_thread=False` connection
+guarded by a `threading.Lock` (every operation is serialized), so concurrent
+`insert_event` / `query_events` calls can never hit
+`sqlite3.OperationalError: database is locked`.
+"""
+
+import json
+import math
+import os
+import sqlite3
+import threading
+import time
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Tuple
+
+_INVALID_SINCE = ValueError(
+    "Invalid 'since' parameter: expected ISO-8601 timestamp or Unix epoch seconds"
+)
+
+_CREATE_TABLE = """
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts REAL NOT NULL,
+    time_str TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    device TEXT NOT NULL,
+    device_id_json TEXT NOT NULL,
+    action TEXT NOT NULL,
+    success INTEGER,
+    data_json TEXT NOT NULL,
+    raw TEXT NOT NULL
+)
+"""
+
+_CREATE_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts DESC, id DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_events_device_ts ON events(device, ts DESC, id DESC)",
+)
+
+_SELECT_COLUMNS = "id, ts, time_str, topic, device, device_id_json, action, success, data_json, raw"
+
+
+def _coerce_text(value: Any) -> str:
+    """Coerces an optional entry field to a non-null TEXT value."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    return str(value)
+
+
+def _dump_json(value: Any, fallback: Any) -> str:
+    """Serializes `value` to JSON, falling back cleanly on non-serializable data."""
+    try:
+        return json.dumps(value)
+    except (TypeError, ValueError):
+        return json.dumps(fallback)
+
+
+def _load_json(text: str, fallback: Any) -> Any:
+    """Deserializes a JSON TEXT column, falling back cleanly on corrupt data."""
+    try:
+        return json.loads(text)
+    except (TypeError, ValueError):
+        return fallback
+
+
+def parse_since(value: Any) -> float:
+    """Parses a `since` filter value into Unix epoch seconds.
+
+    Accepts int/float epoch seconds or a numeric string (must be finite and
+    >= 0), or an ISO-8601 datetime string via `datetime.fromisoformat`
+    (a trailing 'Z' is treated as UTC; offset-aware values are honored and
+    naive values are interpreted as local time, consistently).
+
+    Raises ValueError on invalid input.
+    """
+    if isinstance(value, bool):
+        raise _INVALID_SINCE
+    if isinstance(value, (int, float)):
+        ts = float(value)
+    elif isinstance(value, str):
+        text = value.strip()
+        if not text:
+            raise _INVALID_SINCE
+        try:
+            ts = float(text)
+        except ValueError:
+            iso = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+            try:
+                ts = datetime.fromisoformat(iso).timestamp()
+            except ValueError:
+                raise _INVALID_SINCE from None
+    else:
+        raise _INVALID_SINCE
+
+    if not math.isfinite(ts) or ts < 0:
+        raise _INVALID_SINCE
+    return ts
+
+
+class EventDatabase:
+    """Thread-safe SQLite persistence for MQTT event history."""
+
+    def __init__(self, db_path: str, max_events: int = 10000):
+        self.db_path = db_path
+        self.max_events = max(1, int(max_events))
+
+        # Ensure the parent directory exists (e.g. server/data/ on fresh installs).
+        parent_dir = os.path.dirname(os.path.abspath(db_path))
+        os.makedirs(parent_dir, exist_ok=True)
+
+        self._lock = threading.Lock()
+        # Single shared connection; all use is serialized through self._lock.
+        self._conn = sqlite3.connect(db_path, check_same_thread=False, isolation_level=None)
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA synchronous=NORMAL")
+        self._conn.execute("PRAGMA busy_timeout=5000")
+        self._conn.execute(_CREATE_TABLE)
+        for statement in _CREATE_INDEXES:
+            self._conn.execute(statement)
+
+    # ------------------------------------------------------------------ #
+    # Write path
+    # ------------------------------------------------------------------ #
+
+    def insert_event(self, entry: Dict) -> Dict:
+        """Normalizes and persists one event; returns the normalized entry.
+
+        The returned dict carries the resolved `ts` (Unix epoch seconds) plus
+        the full MqttService log shape, ready for in-memory history, SSE
+        subscribers and listeners. Oldest rows are pruned whenever the table
+        grows past `max_events`.
+        """
+        if not isinstance(entry, dict):
+            raise TypeError("entry must be a dict")
+
+        ts = self._resolve_ts(entry)
+        time_str = _coerce_text(entry.get("time", ""))
+        topic = _coerce_text(entry.get("topic", ""))
+        device = _coerce_text(entry.get("device", ""))
+        action = _coerce_text(entry.get("action", ""))
+        raw = _coerce_text(entry.get("raw", ""))
+
+        # Preserve the original JSON type of the device id (int 1 vs str "").
+        device_id_json = _dump_json(entry.get("id", ""), "")
+
+        success = entry.get("success")
+        if success is None:
+            success_val = None  # NULL in the DB, None after round-trip
+        elif success is True:
+            success_val = 1
+        elif success is False:
+            success_val = 0
+        else:
+            success_val = 1 if success else 0
+
+        data = entry.get("data", {})
+        if data is None:
+            data = {}
+        data_json = _dump_json(data, {})
+
+        normalized = {
+            "time": time_str,
+            "ts": ts,
+            "topic": topic,
+            "device": device,
+            "id": json.loads(device_id_json),
+            "action": action,
+            "success": None if success_val is None else bool(success_val),
+            "data": json.loads(data_json),
+            "raw": raw,
+        }
+
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO events"
+                " (ts, time_str, topic, device, device_id_json, action, success, data_json, raw)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (ts, time_str, topic, device, device_id_json, action, success_val, data_json, raw),
+            )
+            self._prune_locked()
+
+        return normalized
+
+    @staticmethod
+    def _resolve_ts(entry: Dict) -> float:
+        """Resolves the event timestamp: numeric `ts`, else ISO `timestamp`, else now."""
+        ts = entry.get("ts")
+        if isinstance(ts, (int, float)) and not isinstance(ts, bool):
+            ts = float(ts)
+            if math.isfinite(ts):
+                return ts
+
+        timestamp = entry.get("timestamp")
+        if isinstance(timestamp, str) and timestamp.strip():
+            try:
+                return parse_since(timestamp)
+            except ValueError:
+                pass
+
+        return time.time()
+
+    def _prune_locked(self) -> None:
+        """Deletes rows outside the newest `max_events` (by id DESC). Zero drift.
+
+        Caller must hold self._lock. Uses an indexed OFFSET seek instead of
+        COUNT(*) so pruning stays O(log n) per insert.
+        """
+        row = self._conn.execute(
+            "SELECT id FROM events ORDER BY id DESC LIMIT 1 OFFSET ?",
+            (self.max_events,),
+        ).fetchone()
+        if row is not None:
+            self._conn.execute("DELETE FROM events WHERE id <= ?", (row[0],))
+
+    # ------------------------------------------------------------------ #
+    # Read path
+    # ------------------------------------------------------------------ #
+
+    def query_events(
+        self,
+        device: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: int = 0,
+        since: Optional[float] = None,
+    ) -> List[Dict]:
+        """Returns stored events newest first as MqttService-shaped log dicts.
+
+        - `device` filter is ignored when None or "ALL".
+        - `since` (epoch seconds) keeps rows with `ts >= since`.
+        - `limit` None (or <= 0) means no upper limit; `offset` skips the
+          newest rows (`LIMIT -1 OFFSET ?` when only offset is given).
+        - Ordered by `ts DESC, id DESC` so out-of-order timestamps still read
+          chronologically and equal timestamps break ties newest-first.
+        """
+        if offset is None or offset < 0:
+            offset = 0
+
+        clauses: List[str] = []
+        params: List[Any] = []
+        if device and device != "ALL":
+            clauses.append("device = ?")
+            params.append(device)
+        if since is not None:
+            clauses.append("ts >= ?")
+            params.append(float(since))
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        order = " ORDER BY ts DESC, id DESC"
+
+        if limit is not None and int(limit) > 0:
+            sql = f"SELECT {_SELECT_COLUMNS} FROM events{where}{order} LIMIT ? OFFSET ?"
+            params.extend([int(limit), int(offset)])
+        elif offset > 0:
+            sql = f"SELECT {_SELECT_COLUMNS} FROM events{where}{order} LIMIT -1 OFFSET ?"
+            params.append(int(offset))
+        else:
+            sql = f"SELECT {_SELECT_COLUMNS} FROM events{where}{order}"
+
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+        return [self._row_to_event(row) for row in rows]
+
+    @staticmethod
+    def _row_to_event(row: Tuple) -> Dict:
+        (_, ts, time_str, topic, device, device_id_json, action, success, data_json, raw) = row
+        return {
+            "time": time_str,
+            "ts": ts,
+            "topic": topic,
+            "device": device,
+            "id": _load_json(device_id_json, ""),
+            "action": action,
+            "success": None if success is None else bool(success),
+            "data": _load_json(data_json, {}),
+            "raw": raw,
+        }
+
+    # ------------------------------------------------------------------ #
+    # Management
+    # ------------------------------------------------------------------ #
+
+    def clear(self) -> None:
+        """Deletes all rows from the events table."""
+        with self._lock:
+            self._conn.execute("DELETE FROM events")
+
+    def count(self) -> int:
+        """Returns the total number of stored rows."""
+        with self._lock:
+            row = self._conn.execute("SELECT COUNT(*) FROM events").fetchone()
+        return int(row[0])
+
+    def close(self) -> None:
+        """Closes the SQLite connection cleanly (idempotent)."""
+        with self._lock:
+            self._conn.close()

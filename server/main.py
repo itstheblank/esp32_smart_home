@@ -10,6 +10,7 @@ from http.server import HTTPServer
 from socketserver import ThreadingMixIn
 
 from config import Config
+from services.event_db import EventDatabase
 from services.log_store import LogStore
 from services.mqtt_service import MqttService
 from services.rule_engine import RuleEngine
@@ -73,7 +74,8 @@ def main():
         print("============================================\n")
 
     # 1. Initialize Services
-    log_store = LogStore(max_history=Config.MAX_LOG_HISTORY)
+    event_db = EventDatabase(db_path=Config.DB_FILE, max_events=Config.MAX_DB_EVENTS)
+    log_store = LogStore(max_history=Config.MAX_LOG_HISTORY, event_db=event_db)
     mqtt_service = MqttService(
         log_store=log_store,
         broker_host=Config.BROKER_HOST,
@@ -108,6 +110,7 @@ def main():
     finally:
         mqtt_service.stop()
         httpd.server_close()
+        event_db.close()
         print("Service stopped.")
 
 

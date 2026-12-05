@@ -59,6 +59,11 @@ mobile/mobile_app/.claude/
 # startup; persists only on the host, never tracked in git)
 server/data/rules.json
 
+# SQLite event history database and WAL sidecars (runtime-generated)
+server/data/*.db
+server/data/*.db-wal
+server/data/*.db-shm
+
 # Mobile build output
 mobile/dist/
 

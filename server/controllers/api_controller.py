@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import TYPE_CHECKING, Any
 
 from config import validate_command_payload
+from services.event_db import parse_since
 
 if TYPE_CHECKING:
     from services.log_store import LogStore
@@ -114,7 +115,40 @@ class ApiController(BaseHTTPRequestHandler):
                     )
                     return
 
-            logs = self.log_store.get_logs(device=device, limit=limit)
+            offset = 0
+            offset_raw = query.get("offset", [None])[0]
+            if offset_raw is not None and offset_raw != "":
+                try:
+                    offset = int(offset_raw)
+                except ValueError:
+                    self._send_json(
+                        400,
+                        {"status": "error", "message": "Invalid 'offset' parameter: must be a non-negative integer"},
+                        send_body=send_body,
+                    )
+                    return
+                if offset < 0:
+                    self._send_json(
+                        400,
+                        {"status": "error", "message": "Invalid 'offset' parameter: must be a non-negative integer"},
+                        send_body=send_body,
+                    )
+                    return
+
+            since = None
+            since_raw = query.get("since", [None])[0]
+            if since_raw is not None and since_raw != "":
+                try:
+                    since = parse_since(since_raw)
+                except ValueError:
+                    self._send_json(
+                        400,
+                        {"status": "error", "message": "Invalid 'since' parameter: expected ISO-8601 timestamp or Unix epoch seconds"},
+                        send_body=send_body,
+                    )
+                    return
+
+            logs = self.log_store.get_logs(device=device, limit=limit, offset=offset, since=since)
             self._send_json(200, logs, send_body=send_body)
 
         # 6. API: Rules (list)
