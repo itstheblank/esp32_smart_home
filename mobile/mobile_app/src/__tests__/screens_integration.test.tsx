@@ -42,7 +42,7 @@ describe('Screen Definitions & Full App Render Verification', () => {
         <AppHeader />
       </TestWrapper>
     );
-    expect(html).toContain('Xin chào Ye Min');
+    expect(html).toContain('Xin chào Limi');
     expect(html).toContain('VI');
   });
 
@@ -54,7 +54,7 @@ describe('Screen Definitions & Full App Render Verification', () => {
         <FloatingDockBar currentTab="home" onSelectTab={() => {}} />
       </TestWrapper>
     );
-    expect(html).toContain('Xin chào Ye Min');
+    expect(html).toContain('Xin chào Limi');
     expect(html).toContain('+35%');
     expect(html).toContain('Đèn Chiếu Sáng');
     expect(html).toContain('Cửa Thông Minh');

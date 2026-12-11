@@ -9,7 +9,7 @@ export const translations = {
   vi: {
     metaTitle: "ESP32 Nhà thông minh — Quản lí nhà thông minh",
     metaSubtitle: "Đồng bộ 2 chiều | Đa ngôn ngữ | Dark Mode",
-    greeting: "Xin chào Ye Min",
+    greeting: "Xin chào Limi",
     energyTitle: "Tiết Kiệm Năng Lượng",
     energyToday: "Hôm nay",
     espOnline: "ESP32: ONLINE (LWT OK)",
