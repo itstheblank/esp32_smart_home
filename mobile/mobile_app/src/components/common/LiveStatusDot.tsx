@@ -25,8 +25,11 @@ export const LiveStatusDot: React.FC<LiveStatusDotProps> = ({
 }) => {
   const pulseAnim = useRef(new Animated.Value(1)).current;
 
+  const normalizedStatus = status.toUpperCase();
+  const isOffline = normalizedStatus === "DISCONNECTED" || normalizedStatus === "OFFLINE";
+
   useEffect(() => {
-    if (!pulsing || status === "DISCONNECTED") {
+    if (!pulsing || isOffline) {
       pulseAnim.setValue(1);
       return;
     }
@@ -49,11 +52,10 @@ export const LiveStatusDot: React.FC<LiveStatusDotProps> = ({
 
     animation.start();
     return () => animation.stop();
-  }, [pulsing, status, pulseAnim]);
+  }, [pulsing, isOffline, pulseAnim]);
 
   const getColor = (): string => {
-    const normalized = status.toUpperCase();
-    switch (normalized) {
+    switch (normalizedStatus) {
       case "ONLINE":
         return primitiveColors.emerald500;
       case "WARNING":
@@ -71,7 +73,7 @@ export const LiveStatusDot: React.FC<LiveStatusDotProps> = ({
 
   return (
     <View style={[styles.container, { width: size * 2, height: size * 2 }]}>
-      {pulsing && status !== "DISCONNECTED" && (
+      {pulsing && !isOffline && (
         <Animated.View
           style={[
             styles.halo,

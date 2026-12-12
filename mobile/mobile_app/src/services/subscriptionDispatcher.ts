@@ -27,35 +27,35 @@ export class SubscriptionDispatcher {
   dispatch(incomingTopic: string, payload: string): number {
     let notifiedCount = 0;
 
-    // 1. Exact match dispatch
+    // 1. Exact match dispatch (snapshot Set to prevent re-entrant subscribe/unsubscribe anomalies)
     const exactHandlers = this.handlers.get(incomingTopic);
     if (exactHandlers) {
-      exactHandlers.forEach((handler) => {
+      for (const handler of Array.from(exactHandlers)) {
         try {
           handler(incomingTopic, payload);
           notifiedCount++;
         } catch (err) {
           console.error(`[Dispatcher Error] Topic ${incomingTopic}:`, err);
         }
-      });
+      }
     }
 
-    // 2. Wildcard '+' match dispatch (single level, e.g. smarthome/state/+)
-    this.handlers.forEach((handlers, pattern) => {
+    // 2. Wildcard '+' match dispatch (single level, e.g. smarthome/+)
+    for (const [pattern, handlers] of Array.from(this.handlers.entries())) {
       if (pattern.endsWith('/+')) {
-        const prefix = pattern.slice(0, -1); // e.g. "smarthome/state/"
+        const prefix = pattern.slice(0, -1); // e.g. "smarthome/"
         if (incomingTopic.startsWith(prefix) && !incomingTopic.slice(prefix.length).includes('/')) {
-          handlers.forEach((handler) => {
+          for (const handler of Array.from(handlers)) {
             try {
               handler(incomingTopic, payload);
               notifiedCount++;
             } catch (err) {
               console.error(`[Dispatcher Wildcard Error] Pattern ${pattern}:`, err);
             }
-          });
+          }
         }
       }
-    });
+    }
 
     return notifiedCount;
   }

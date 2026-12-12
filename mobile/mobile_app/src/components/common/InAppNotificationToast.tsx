@@ -5,14 +5,13 @@ import {
   TouchableOpacity,
   StyleSheet,
   Animated,
-  Dimensions,
   Platform,
 } from "react-native";
 import { useAppTheme } from "../../context/ThemeContext";
 import { LiveStatusDot, StatusDotVariant } from "./LiveStatusDot";
 import { AppIcons } from "./AppIcons";
 
-const USE_NATIVE_DRIVER = Platform.OS == "web";
+const USE_NATIVE_DRIVER = Platform.OS !== "web";
 
 export interface ToastData {
   id: string;
@@ -26,12 +25,31 @@ export interface ToastData {
 
 export interface InAppNotificationToastProps {
   data?: ToastData | null;
+  toastId?: string;
   visible?: boolean;
   type?: "success" | "warning" | "error" | "info";
   title?: string;
   description?: string;
+  durationMs?: number;
   onPress?: () => void;
   onDismiss: () => void;
+}
+
+function getAccentColor(
+  type: "success" | "warning" | "error" | "info" | undefined,
+  variant: StatusDotVariant,
+  isDarkMode: boolean
+): string {
+  if (type === "error" || variant.toUpperCase() === "ALERT") {
+    return "#EF4444";
+  }
+  if (type === "warning" || variant.toUpperCase() === "WARNING") {
+    return "#F59E0B";
+  }
+  if (type === "success") {
+    return "#22C55E";
+  }
+  return isDarkMode ? "#60A5FA" : "#2563EB";
 }
 
 function mapTypeToVariant(type?: "success" | "warning" | "error" | "info"): StatusDotVariant {
@@ -49,31 +67,46 @@ function mapTypeToVariant(type?: "success" | "warning" | "error" | "info"): Stat
 
 export const InAppNotificationToast: React.FC<InAppNotificationToastProps> = ({
   data,
+  toastId,
   visible,
   type,
   title,
   description,
+  durationMs,
   onPress,
   onDismiss,
 }) => {
   const { theme, isDarkMode } = useAppTheme();
   const slideAnim = useRef(new Animated.Value(-120)).current;
   const progressAnim = useRef(new Animated.Value(1)).current;
+  const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const resolvedData: ToastData | null =
     data !== undefined
       ? data
       : visible && title
       ? {
-          id: `${type ?? "info"}-${title}`,
+          id: toastId ?? `${type ?? "info"}-${title}`,
           variant: mapTypeToVariant(type),
           title,
           message: description ?? "",
+          durationMs,
           onPress,
         }
       : null;
 
+  const accentColor = resolvedData
+    ? getAccentColor(type, resolvedData.variant, isDarkMode)
+    : isDarkMode
+    ? "#60A5FA"
+    : "#2563EB";
+
   useEffect(() => {
+    if (dismissTimerRef.current) {
+      clearTimeout(dismissTimerRef.current);
+      dismissTimerRef.current = null;
+    }
+
     if (!resolvedData) {
       slideAnim.setValue(-120);
       return;
@@ -98,20 +131,33 @@ export const InAppNotificationToast: React.FC<InAppNotificationToastProps> = ({
     }).start();
 
     // Auto dismiss
-    const timer = setTimeout(() => {
+    dismissTimerRef.current = setTimeout(() => {
+      dismissTimerRef.current = null;
       dismiss();
     }, duration);
 
-    return () => clearTimeout(timer);
+    return () => {
+      if (dismissTimerRef.current) {
+        clearTimeout(dismissTimerRef.current);
+        dismissTimerRef.current = null;
+      }
+    };
   }, [resolvedData?.id, resolvedData?.title, resolvedData?.message]);
 
   const dismiss = () => {
+    if (dismissTimerRef.current) {
+      clearTimeout(dismissTimerRef.current);
+      dismissTimerRef.current = null;
+    }
     Animated.timing(slideAnim, {
       toValue: -120,
       duration: 250,
       useNativeDriver: USE_NATIVE_DRIVER,
-    }).start(() => {
-      onDismiss();
+    }).start((result) => {
+      // Only pop queue if slide-out actually finished (never pop a newly preempting toast)
+      if (!result || result.finished) {
+        onDismiss();
+      }
     });
   };
 
@@ -178,7 +224,7 @@ export const InAppNotificationToast: React.FC<InAppNotificationToastProps> = ({
                 inputRange: [0, 1],
                 outputRange: ["0%", "100%"],
               }),
-              backgroundColor: isDarkMode ? "#60A5FA" : "#2563EB",
+              backgroundColor: accentColor,
             },
           ]}
         />
@@ -187,14 +233,12 @@ export const InAppNotificationToast: React.FC<InAppNotificationToastProps> = ({
   );
 };
 
-const screenWidth = Dimensions.get("window").width;
-
 const styles = StyleSheet.create({
   container: {
     position: "absolute",
+    top: 0,
     left: 16,
     right: 16,
-    width: screenWidth - 32,
     zIndex: 1000,
     borderRadius: 20,
     borderWidth: 1,
@@ -215,6 +259,7 @@ const styles = StyleSheet.create({
   },
   textBox: {
     flex: 1,
+    minWidth: 0,
   },
   title: {
     fontSize: 14,

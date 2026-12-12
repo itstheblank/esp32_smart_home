@@ -12,6 +12,7 @@ import { useMqttCommand } from '../../hooks/useMqttCommand';
 import { useMqtt } from '../../context/MqttContext';
 import { useTheme } from '../../context/ThemeContext';
 import { useI18n } from '../../context/I18nContext';
+import { useFeedback } from '../../context/FeedbackContext';
 import { AppIcons } from './AppIcons';
 import { radius, spacing } from '@repo/design-tokens';
 
@@ -24,20 +25,37 @@ export const QuickActionsModal: React.FC<QuickActionsModalProps> = ({
   visible,
   onClose,
 }) => {
-  const { resolveSecurityAlert } = useDevice();
+  const {
+    resolveSecurityAlert,
+    canSendCommands,
+    doorFsm,
+    doorState,
+    lightState,
+    isSecurityAlert,
+  } = useDevice();
   const { sendLightCommand, sendDoorCommand } = useMqttCommand();
   const { brokerConfig, isConnected } = useMqtt();
   const { theme, isDarkMode } = useTheme();
   const { t } = useI18n();
+  const { triggerFeedback } = useFeedback();
 
-  const handleArmAll = () => {
-    sendDoorCommand('CLOSE');
+  const handleClose = () => {
+    triggerFeedback('ui_selection');
     onClose();
   };
 
-  const handleLightsOff = () => {
-    sendLightCommand('OFF');
-    onClose();
+  const handleArmAll = async () => {
+    const res = await sendDoorCommand('CLOSE');
+    if (res.success) {
+      onClose();
+    }
+  };
+
+  const handleLightsOff = async () => {
+    const res = await sendLightCommand('OFF');
+    if (res.success) {
+      onClose();
+    }
   };
 
   const handleClearAlert = () => {
@@ -45,14 +63,32 @@ export const QuickActionsModal: React.FC<QuickActionsModalProps> = ({
     onClose();
   };
 
+  const doorBadge = !canSendCommands
+    ? { label: t('badgeOfflineShort'), color: '#EF4444' }
+    : doorFsm === 'JAMMED'
+    ? { label: t('doorJammed'), color: '#EF4444' }
+    : doorState === 'CLOSED'
+    ? { label: t('badgeAlreadyClosed'), color: '#10B981' }
+    : { label: t('open'), color: '#2563EB' };
+
+  const lightBadge = !canSendCommands
+    ? { label: t('badgeOfflineShort'), color: '#EF4444' }
+    : lightState === 'OFF'
+    ? { label: t('badgeAlreadyOff'), color: '#64748B' }
+    : { label: t('on'), color: '#F59E0B' };
+
+  const alertBadge = isSecurityAlert
+    ? { label: t('badgeAlertActive'), color: '#EF4444' }
+    : { label: t('badgeAllSafe'), color: '#10B981' };
+
   return (
     <Modal
       visible={visible}
       transparent
       animationType="fade"
-      onRequestClose={onClose}
+      onRequestClose={handleClose}
     >
-      <TouchableWithoutFeedback onPress={onClose}>
+      <TouchableWithoutFeedback onPress={handleClose}>
         <View style={styles.backdrop}>
           <TouchableWithoutFeedback>
             <View
@@ -70,7 +106,7 @@ export const QuickActionsModal: React.FC<QuickActionsModalProps> = ({
                 <Text style={[styles.title, { color: theme.textPrimary }]}>
                   {t('quickActionsTitle')}
                 </Text>
-                <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
+                <TouchableOpacity onPress={handleClose} style={styles.closeBtn}>
                   <AppIcons.Close size={20} color={theme.textSecondary} />
                 </TouchableOpacity>
               </View>
@@ -82,18 +118,27 @@ export const QuickActionsModal: React.FC<QuickActionsModalProps> = ({
                     styles.actionItem,
                     { backgroundColor: isDarkMode ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.03)' },
                   ]}
-                  onPress={handleArmAll}
+                  onPress={() => {
+                    void handleArmAll();
+                  }}
                   activeOpacity={0.7}
                 >
                   <View style={[styles.iconCircle, { backgroundColor: isDarkMode ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)' }]}>
                     <AppIcons.LockClosed size={20} color={theme.textPrimary} />
                   </View>
                   <View style={styles.actionTextCol}>
-                    <Text style={[styles.actionLabel, { color: theme.textPrimary }]}>
-                      {t('quickActionArmAll')}
-                    </Text>
+                    <View style={styles.actionTitleRow}>
+                      <Text style={[styles.actionLabel, { color: theme.textPrimary }]} numberOfLines={1}>
+                        {t('quickActionArmAll')}
+                      </Text>
+                      <View style={[styles.stateChip, { backgroundColor: `${doorBadge.color}20` }]}>
+                        <Text style={[styles.stateChipText, { color: doorBadge.color }]}>
+                          {doorBadge.label}
+                        </Text>
+                      </View>
+                    </View>
                     <Text style={[styles.actionDesc, { color: theme.textSecondary }]}>
-                      SG90 Servo ngậm chốt an toàn
+                      {t('quickActionArmAllDesc')}
                     </Text>
                   </View>
                 </TouchableOpacity>
@@ -104,18 +149,27 @@ export const QuickActionsModal: React.FC<QuickActionsModalProps> = ({
                     styles.actionItem,
                     { backgroundColor: isDarkMode ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.03)' },
                   ]}
-                  onPress={handleLightsOff}
+                  onPress={() => {
+                    void handleLightsOff();
+                  }}
                   activeOpacity={0.7}
                 >
                   <View style={[styles.iconCircle, { backgroundColor: isDarkMode ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)' }]}>
                     <AppIcons.LightbulbOff size={20} color={theme.textPrimary} />
                   </View>
                   <View style={styles.actionTextCol}>
-                    <Text style={[styles.actionLabel, { color: theme.textPrimary }]}>
-                      {t('quickActionLightsOff')}
-                    </Text>
+                    <View style={styles.actionTitleRow}>
+                      <Text style={[styles.actionLabel, { color: theme.textPrimary }]} numberOfLines={1}>
+                        {t('quickActionLightsOff')}
+                      </Text>
+                      <View style={[styles.stateChip, { backgroundColor: `${lightBadge.color}20` }]}>
+                        <Text style={[styles.stateChipText, { color: lightBadge.color }]}>
+                          {lightBadge.label}
+                        </Text>
+                      </View>
+                    </View>
                     <Text style={[styles.actionDesc, { color: theme.textSecondary }]}>
-                      Tắt Relay GPIO 2 tiết kiệm điện
+                      {t('quickActionLightsOffDesc')}
                     </Text>
                   </View>
                 </TouchableOpacity>
@@ -133,11 +187,18 @@ export const QuickActionsModal: React.FC<QuickActionsModalProps> = ({
                     <AppIcons.ShieldCheck size={20} color={theme.textPrimary} />
                   </View>
                   <View style={styles.actionTextCol}>
-                    <Text style={[styles.actionLabel, { color: theme.textPrimary }]}>
-                      {t('quickActionClearAlert')}
-                    </Text>
+                    <View style={styles.actionTitleRow}>
+                      <Text style={[styles.actionLabel, { color: theme.textPrimary }]} numberOfLines={1}>
+                        {t('quickActionClearAlert')}
+                      </Text>
+                      <View style={[styles.stateChip, { backgroundColor: `${alertBadge.color}20` }]}>
+                        <Text style={[styles.stateChipText, { color: alertBadge.color }]}>
+                          {alertBadge.label}
+                        </Text>
+                      </View>
+                    </View>
                     <Text style={[styles.actionDesc, { color: theme.textSecondary }]}>
-                      Đặt lại cảnh báo thẻ lạ về 100%
+                      {t('quickActionClearAlertDesc')}
                     </Text>
                   </View>
                 </TouchableOpacity>
@@ -215,10 +276,28 @@ const styles = StyleSheet.create({
   },
   actionTextCol: {
     flex: 1,
+    minWidth: 0,
+  },
+  actionTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
   },
   actionLabel: {
+    flex: 1,
     fontSize: 15,
     fontWeight: '700',
+  },
+  stateChip: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: radius.sm,
+  },
+  stateChipText: {
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.3,
   },
   actionDesc: {
     fontSize: 12,
@@ -242,4 +321,3 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
 });
-

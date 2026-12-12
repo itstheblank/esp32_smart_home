@@ -10,6 +10,8 @@ import {
 import { useAppLogs } from '../context/LogContext';
 import { useTheme } from '../context/ThemeContext';
 import { useI18n } from '../context/I18nContext';
+import { useFeedback } from '../context/FeedbackContext';
+import type { TranslationKey } from '../constants/translations';
 import { AppIcons } from '../components/common/AppIcons';
 import { SystemAuditCard } from '../components/cards/SystemAuditCard';
 import { radius, spacing } from '@repo/design-tokens';
@@ -19,6 +21,7 @@ export const ActivityLogScreen: React.FC = () => {
   const { filteredLogs, activeFilter, setFilter, clearLogs, logs } = useAppLogs();
   const { theme, isDarkMode } = useTheme();
   const { t } = useI18n();
+  const { triggerFeedback } = useFeedback();
 
   const filterChips: { key: LogCategory | 'ALL'; label: string }[] = [
     { key: 'ALL', label: t('chipAll') },
@@ -47,7 +50,7 @@ export const ActivityLogScreen: React.FC = () => {
 
   const renderLogItem = ({ item }: { item: StructuredLogEvent }) => {
     const categoryColor = getCategoryColor(item.category);
-    const message = t(item.translationKey as any, item.params);
+    const message = t(item.translationKey as TranslationKey, item.params);
 
     return (
       <View
@@ -115,7 +118,10 @@ export const ActivityLogScreen: React.FC = () => {
               styles.clearBtn,
               { backgroundColor: isDarkMode ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.04)' },
             ]}
-            onPress={clearLogs}
+            onPress={() => {
+              triggerFeedback('ui_primary_action');
+              clearLogs();
+            }}
             activeOpacity={0.7}
           >
             <AppIcons.Close size={14} color="#EF4444" />
@@ -148,7 +154,12 @@ export const ActivityLogScreen: React.FC = () => {
             return (
               <TouchableOpacity
                 key={chip.key}
-                onPress={() => setFilter(chip.key)}
+                onPress={() => {
+                  if (activeFilter !== chip.key) {
+                    triggerFeedback('ui_selection');
+                    setFilter(chip.key);
+                  }
+                }}
                 style={[
                   styles.filterTab,
                   {

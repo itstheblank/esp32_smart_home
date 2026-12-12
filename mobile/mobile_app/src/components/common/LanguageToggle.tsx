@@ -2,16 +2,21 @@ import React from "react";
 import { TouchableOpacity, Text, StyleSheet } from "react-native";
 import { useI18n } from "../../context/I18nContext";
 import { useAppTheme } from "../../context/ThemeContext";
+import { useFeedback } from "../../context/FeedbackContext";
 import { AppIcons } from "./AppIcons";
 
 export const LanguageToggle: React.FC = () => {
   const { currentLang, toggleLang } = useI18n();
   const { theme, isDarkMode } = useAppTheme();
+  const { triggerFeedback } = useFeedback();
 
   return (
     <TouchableOpacity
       activeOpacity={0.7}
-      onPress={toggleLang}
+      onPress={() => {
+        triggerFeedback("ui_selection");
+        toggleLang();
+      }}
       style={[
         styles.container,
         {

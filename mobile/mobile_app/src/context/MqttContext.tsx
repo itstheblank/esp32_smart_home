@@ -1,30 +1,36 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
-import { Platform } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { AppState, Platform, type AppStateStatus } from 'react-native';
 import Paho from 'paho-mqtt';
 import { BrokerStatus, MQTT_TOPICS } from '@repo/contracts';
 import { installMqttPolyfill } from '../services/mqttPolyfill';
-import { calculateBackoffWithJitter } from '../services/backoffPolicy';
+import { ReconnectScheduler } from '../services/reconnectScheduler';
 import { SubscriptionDispatcher, TopicHandler } from '../services/subscriptionDispatcher';
+import {
+  ConnectionSessionGuard,
+  generateEphemeralClientId,
+  isReservedClientId,
+  safeTeardownPahoClient,
+} from '../services/connectionLifecycle';
+import { classifyMqttError, type MqttDiagnosticError } from '../services/mqttErrors';
+import {
+  loadBrokerConfig,
+  readBrokerConfigSync,
+  saveBrokerConfig,
+  sanitizeBrokerConfig,
+  type PersistedBrokerConfig,
+} from '../services/appStorage';
 import { useI18n } from './I18nContext';
 
 // Ensure safe environment before Paho initialization
 installMqttPolyfill();
 
-export interface BrokerConfig {
-  host: string;
-  port: number;
-  path: string;
-  clientId: string;
-  keepAlive: number;
-  useSsl: boolean;
-}
+export type BrokerConfig = PersistedBrokerConfig;
 
 export const DEFAULT_BROKER_CONFIG: BrokerConfig = {
   host: '192.168.137.1',
   port: 8083,
   path: '/mqtt',
-  clientId: `App_Mobile_${Math.random().toString(16).substring(2, 10)}`,
+  clientId: generateEphemeralClientId(Platform.OS),
   keepAlive: 30,
   useSsl: false,
 };
@@ -32,10 +38,15 @@ export const DEFAULT_BROKER_CONFIG: BrokerConfig = {
 export interface MqttContextValue {
   status: BrokerStatus;
   isConnected: boolean;
+  isNetworkOffline: boolean;
   config: BrokerConfig;
   brokerConfig: BrokerConfig;
   lastError: string | null;
+  lastDiagnosticError: MqttDiagnosticError | null;
   reconnectAttempt: number;
+  nextRetryAtMs: number | null;
+  reconnectCount: number;
+  sessionGen: number;
 
   connect: (customConfig?: Partial<BrokerConfig> | string, port?: number, path?: string) => void;
   reconnect: () => void;
@@ -45,9 +56,14 @@ export interface MqttContextValue {
   updateConfig: (newConfig: Partial<BrokerConfig>) => void;
 }
 
-const STORAGE_BROKER_CONFIG_KEY = 'MQTT_BROKER_CONFIG';
-
 const MqttContext = createContext<MqttContextValue | null>(null);
+
+function isBrowserOnline(): boolean {
+  if (Platform.OS === 'web' && typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean') {
+    return navigator.onLine;
+  }
+  return true;
+}
 
 export const MqttProvider: React.FC<{
   children: React.ReactNode;
@@ -56,59 +72,124 @@ export const MqttProvider: React.FC<{
 }> = ({ children, initialConfig, autoConnect = false }) => {
   const { t } = useI18n();
 
-  // Synchronous web hydration for persistent Broker config
-  const [config, setConfig] = useState<BrokerConfig>(() => {
-    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-      const saved = window.localStorage.getItem(STORAGE_BROKER_CONFIG_KEY);
-      if (saved) {
-        try {
-          return { ...DEFAULT_BROKER_CONFIG, ...JSON.parse(saved), ...initialConfig };
-        } catch (_) {}
-      }
-    }
-    return {
+  // Ephemeral per-mount clientId ensures 2 Chrome tabs or cloned devices NEVER collide on EMQX
+  const sessionDefaultsRef = useRef<BrokerConfig | null>(null);
+  if (!sessionDefaultsRef.current) {
+    sessionDefaultsRef.current = {
       ...DEFAULT_BROKER_CONFIG,
-      ...initialConfig,
+      clientId: generateEphemeralClientId(Platform.OS),
     };
+  }
+  const sessionDefaults = sessionDefaultsRef.current;
+
+  const [config, setConfig] = useState<BrokerConfig>(() => {
+    const hydrated = readBrokerConfigSync(sessionDefaults);
+    return sanitizeBrokerConfig({ ...hydrated, ...initialConfig }, sessionDefaults);
   });
 
-  // Async restore for Native
+  // On Web, sync hydration is immediate; on Native, wait for AsyncStorage before autoConnect
+  // so we never stall 10s trying the fallback IP before the user's saved LAN IP loads (M-07).
+  const [configHydrated, setConfigHydrated] = useState<boolean>(() => Platform.OS === 'web');
+  const userEditedConfigRef = useRef(false);
+
   useEffect(() => {
-    AsyncStorage.getItem(STORAGE_BROKER_CONFIG_KEY)
+    let active = true;
+    loadBrokerConfig(sessionDefaults)
       .then((saved) => {
-        if (saved) {
-          try {
-            const parsed = JSON.parse(saved);
-            setConfig((prev) => ({ ...prev, ...parsed }));
-          } catch (_) {}
+        if (active && !userEditedConfigRef.current) {
+          setConfig((prev) =>
+            sanitizeBrokerConfig({ ...prev, ...saved, ...initialConfig }, sessionDefaults)
+          );
         }
       })
-      .catch(() => {});
-  }, []);
+      .finally(() => {
+        if (active) {
+          setConfigHydrated(true);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [sessionDefaults]);
 
   const [status, setStatus] = useState<BrokerStatus>('DISCONNECTED');
+  const [isNetworkOffline, setIsNetworkOffline] = useState<boolean>(() => !isBrowserOnline());
   const [lastError, setLastError] = useState<string | null>(null);
+  const [lastDiagnosticError, setLastDiagnosticError] = useState<MqttDiagnosticError | null>(null);
   const [reconnectAttempt, setReconnectAttempt] = useState(0);
+  const [nextRetryAtMs, setNextRetryAtMs] = useState<number | null>(null);
+  const [reconnectCount, setReconnectCount] = useState(0);
+  const [sessionGen, setSessionGen] = useState(0);
 
   const clientRef = useRef<Paho.Client | null>(null);
   const dispatcherRef = useRef<SubscriptionDispatcher>(new SubscriptionDispatcher());
-  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const isManuallyDisconnectedRef = useRef(false);
+  const reconnectSchedulerRef = useRef<ReconnectScheduler>(new ReconnectScheduler());
+  const sessionGuardRef = useRef<ConnectionSessionGuard>(new ConnectionSessionGuard());
   const configRef = useRef(config);
   configRef.current = config;
 
-  // Clear pending reconnect timer
-  const clearReconnectTimer = () => {
-    if (reconnectTimerRef.current) {
-      clearTimeout(reconnectTimerRef.current);
-      reconnectTimerRef.current = null;
-    }
-  };
+  const hasConnectedOnceRef = useRef(false);
+  const backgroundedAtRef = useRef<number | null>(null);
+  const connectInternalRef = useRef<(targetConfig: BrokerConfig) => void>(() => {});
+
+  const recordError = useCallback((diag: MqttDiagnosticError) => {
+    setLastDiagnosticError(diag);
+    setLastError(diag.rawMessage || diag.code);
+  }, []);
+
+  const scheduleReconnect = useCallback(
+    (diag?: MqttDiagnosticError) => {
+      if (diag && !diag.retriable) {
+        setNextRetryAtMs(null);
+        return;
+      }
+      const delay = reconnectSchedulerRef.current.schedule(() => {
+        setNextRetryAtMs(null);
+        connectInternalRef.current(configRef.current);
+      });
+      if (delay !== null) {
+        setReconnectAttempt(reconnectSchedulerRef.current.getAttempt());
+        setNextRetryAtMs(reconnectSchedulerRef.current.getNextRetryAtMs());
+      } else {
+        setNextRetryAtMs(null);
+      }
+    },
+    []
+  );
 
   const connectInternal = useCallback(
     (targetConfig: BrokerConfig) => {
+      // Tear down any previous socket BEFORE creating a fresh one (M-01 zombie socket guard)
+      const prevClient = clientRef.current;
+      clientRef.current = null;
+      safeTeardownPahoClient(prevClient);
+
+      const gen = sessionGuardRef.current.nextSession();
+      setSessionGen(gen);
+      reconnectSchedulerRef.current.cancelTimer();
+      setNextRetryAtMs(null);
+
+      // Pause cleanly if OS already reports offline; otherwise ensure scheduler online flag is synced
+      if (!isBrowserOnline()) {
+        reconnectSchedulerRef.current.setNetworkOnline(false);
+        setIsNetworkOffline(true);
+        setStatus('DISCONNECTED');
+        recordError(classifyMqttError('Network offline', { isNetworkOnline: false }));
+        return;
+      }
+      if (reconnectSchedulerRef.current.isPausedOffline()) {
+        reconnectSchedulerRef.current.setNetworkOnline(true);
+        setIsNetworkOffline(false);
+      }
+
+      if (!targetConfig.host.trim() || isReservedClientId(targetConfig.clientId)) {
+        const invalidErr = classifyMqttError('Invalid host or reserved client ID');
+        setStatus('DISCONNECTED');
+        recordError(invalidErr);
+        return;
+      }
+
       try {
-        clearReconnectTimer();
         setStatus('CONNECTING');
         setLastError(null);
 
@@ -122,14 +203,21 @@ export const MqttProvider: React.FC<{
         clientRef.current = client;
 
         client.onConnectionLost = (responseObject) => {
+          if (!sessionGuardRef.current.isCurrent(gen)) return;
+
           setStatus('DISCONNECTED');
           if (responseObject.errorCode !== 0) {
-            setLastError(responseObject.errorMessage);
-            scheduleReconnect();
+            const diag = classifyMqttError(responseObject, {
+              isNetworkOnline: isBrowserOnline(),
+              phase: 'runtime',
+            });
+            recordError(diag);
+            scheduleReconnect(diag);
           }
         };
 
         client.onMessageArrived = (message) => {
+          if (!sessionGuardRef.current.isCurrent(gen)) return;
           dispatcherRef.current.dispatch(message.destinationName, message.payloadString);
         };
 
@@ -139,51 +227,65 @@ export const MqttProvider: React.FC<{
           cleanSession: true,
           timeout: 10,
           onSuccess: () => {
+            if (!sessionGuardRef.current.isCurrent(gen)) {
+              safeTeardownPahoClient(client);
+              return;
+            }
+            reconnectSchedulerRef.current.reset();
             setStatus('CONNECTED');
             setReconnectAttempt(0);
+            setNextRetryAtMs(null);
             setLastError(null);
+            setLastDiagnosticError(null);
+            if (hasConnectedOnceRef.current) {
+              setReconnectCount((c) => c + 1);
+            }
+            hasConnectedOnceRef.current = true;
 
-            // Contract v2.0.0: every device state/event arrives on smarthome/logs
-            client.subscribe(MQTT_TOPICS.LOGS);
+            // Contract v2.0.0: subscribe smarthome/logs (hardware truth) + smarthome/cmd
+            // (read-only multi-user observer so sibling tabs sync PENDING & DOOR_JAMMED together)
+            try {
+              client.subscribe(MQTT_TOPICS.LOGS);
+              client.subscribe(MQTT_TOPICS.CMD);
+            } catch (subErr) {
+              const diag = classifyMqttError(subErr, { phase: 'runtime' });
+              recordError(diag);
+            }
           },
           onFailure: (err) => {
+            if (!sessionGuardRef.current.isCurrent(gen)) return;
             setStatus('DISCONNECTED');
-            setLastError(err.errorMessage);
-            scheduleReconnect();
+            const diag = classifyMqttError(err, {
+              isNetworkOnline: isBrowserOnline(),
+              phase: 'connect',
+            });
+            recordError(diag);
+            scheduleReconnect(diag);
           },
         });
-      } catch (err: any) {
+      } catch (err: unknown) {
+        if (!sessionGuardRef.current.isCurrent(gen)) return;
         setStatus('DISCONNECTED');
-        setLastError(err.message ?? t('mqttClientError'));
-        scheduleReconnect();
+        const diag = classifyMqttError(err instanceof Error ? err : t('mqttClientError'), {
+          isNetworkOnline: isBrowserOnline(),
+          phase: 'connect',
+        });
+        recordError(diag);
+        scheduleReconnect(diag);
       }
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [t]
+    [t, scheduleReconnect, recordError]
   );
 
-  const scheduleReconnect = useCallback(() => {
-    if (isManuallyDisconnectedRef.current) return;
-
-    clearReconnectTimer();
-    const waitMs = calculateBackoffWithJitter(reconnectAttempt);
-    setReconnectAttempt((prev) => prev + 1);
-
-    reconnectTimerRef.current = setTimeout(() => {
-      connectInternal(configRef.current);
-    }, waitMs);
-  }, [reconnectAttempt, connectInternal]);
-
-  const saveConfigToStorage = (target: BrokerConfig) => {
-    AsyncStorage.setItem(STORAGE_BROKER_CONFIG_KEY, JSON.stringify(target)).catch(() => {});
-    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(STORAGE_BROKER_CONFIG_KEY, JSON.stringify(target));
-    }
-  };
+  connectInternalRef.current = connectInternal;
 
   const connect = useCallback(
     (customConfig?: Partial<BrokerConfig> | string, port?: number, path?: string) => {
-      isManuallyDisconnectedRef.current = false;
+      reconnectSchedulerRef.current.allowReconnect();
+      reconnectSchedulerRef.current.reset();
+      setReconnectAttempt(0);
+      setNextRetryAtMs(null);
+
       let target: BrokerConfig = { ...configRef.current };
       let hasChanged = false;
 
@@ -197,13 +299,16 @@ export const MqttProvider: React.FC<{
         hasChanged = true;
       }
 
+      target = sanitizeBrokerConfig(target, sessionDefaults);
+
       if (hasChanged) {
+        userEditedConfigRef.current = true;
         setConfig(target);
-        saveConfigToStorage(target);
+        void saveBrokerConfig(target);
       }
       connectInternal(target);
     },
-    [connectInternal]
+    [connectInternal, sessionDefaults]
   );
 
   const reconnect = useCallback(() => {
@@ -211,12 +316,13 @@ export const MqttProvider: React.FC<{
   }, [connect]);
 
   const disconnect = useCallback(() => {
-    isManuallyDisconnectedRef.current = true;
-    clearReconnectTimer();
-    if (clientRef.current && clientRef.current.isConnected()) {
-      clientRef.current.disconnect();
-    }
+    reconnectSchedulerRef.current.markManualDisconnect();
+    sessionGuardRef.current.invalidate();
+    setNextRetryAtMs(null);
+    setReconnectAttempt(0);
+    const prevClient = clientRef.current;
     clientRef.current = null;
+    safeTeardownPahoClient(prevClient);
     setStatus('DISCONNECTED');
   }, []);
 
@@ -227,50 +333,155 @@ export const MqttProvider: React.FC<{
       qos: 0 | 1 | 2 = 0,
       retain: boolean = false
     ): Promise<void> => {
-      if (!clientRef.current || !clientRef.current.isConnected()) {
+      const client = clientRef.current;
+      if (!client || !client.isConnected()) {
         throw new Error(t('mqttSendNotConnected'));
       }
-      const message = new Paho.Message(payload);
-      message.destinationName = topic;
-      message.qos = qos;
-      message.retained = retain;
-      clientRef.current.send(message);
+      try {
+        const message = new Paho.Message(payload);
+        message.destinationName = topic;
+        message.qos = qos;
+        message.retained = retain;
+        client.send(message);
+      } catch (err: unknown) {
+        // Socket died mid-flight: tear down immediately and trigger reconnect instead of staying fake-CONNECTED
+        const diag = classifyMqttError(err, {
+          isNetworkOnline: isBrowserOnline(),
+          phase: 'publish',
+        });
+        recordError(diag);
+        sessionGuardRef.current.invalidate();
+        clientRef.current = null;
+        safeTeardownPahoClient(client);
+        setStatus('DISCONNECTED');
+        scheduleReconnect(diag);
+        throw err instanceof Error ? err : new Error(diag.rawMessage);
+      }
     },
-    [t]
+    [t, recordError, scheduleReconnect]
   );
 
   const subscribe = useCallback((topicPattern: string, handler: TopicHandler): (() => void) => {
     return dispatcherRef.current.subscribe(topicPattern, handler);
   }, []);
 
-  const updateConfig = useCallback((newConfig: Partial<BrokerConfig>) => {
-    setConfig((prev) => {
-      const merged = { ...prev, ...newConfig };
-      saveConfigToStorage(merged);
-      return merged;
-    });
-  }, []);
+  const updateConfig = useCallback(
+    (newConfig: Partial<BrokerConfig>) => {
+      userEditedConfigRef.current = true;
+      setConfig((prev) => {
+        const merged = sanitizeBrokerConfig({ ...prev, ...newConfig }, sessionDefaults);
+        void saveBrokerConfig(merged);
+        return merged;
+      });
+    },
+    [sessionDefaults]
+  );
 
+  // Auto-connect ONCE broker config has hydrated from storage
   useEffect(() => {
-    if (autoConnect) {
-      connect();
-    }
-    return () => {
-      clearReconnectTimer();
-      if (clientRef.current && clientRef.current.isConnected()) {
-        clientRef.current.disconnect();
+    if (!autoConnect || !configHydrated) return;
+    connectInternalRef.current(configRef.current);
+  }, [autoConnect, configHydrated]);
+
+  // OS Network (Web online/offline + visibilitychange) & Native AppState (background/foreground)
+  useEffect(() => {
+    const checkAndRecoverConnection = (forceStaleCheck: boolean) => {
+      if (reconnectSchedulerRef.current.isManuallyDisconnected()) return;
+      const client = clientRef.current;
+      const alive = Boolean(client && client.isConnected());
+      if (!alive || forceStaleCheck) {
+        reconnectSchedulerRef.current.reset();
+        setReconnectAttempt(0);
+        connectInternalRef.current(configRef.current);
       }
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoConnect]);
+
+    const cleanups: Array<() => void> = [];
+
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      const onOnline = () => {
+        setIsNetworkOffline(false);
+        const shouldReconnect = reconnectSchedulerRef.current.setNetworkOnline(true);
+        if (shouldReconnect) {
+          checkAndRecoverConnection(false);
+        }
+      };
+      const onOffline = () => {
+        setIsNetworkOffline(true);
+        reconnectSchedulerRef.current.setNetworkOnline(false);
+        setNextRetryAtMs(null);
+        sessionGuardRef.current.invalidate();
+        const prev = clientRef.current;
+        clientRef.current = null;
+        safeTeardownPahoClient(prev);
+        setStatus('DISCONNECTED');
+        recordError(classifyMqttError('Browser offline', { isNetworkOnline: false }));
+      };
+      const onVisibility = () => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+          const client = clientRef.current;
+          if ((!client || !client.isConnected()) && isBrowserOnline()) {
+            checkAndRecoverConnection(false);
+          }
+        }
+      };
+
+      window.addEventListener('online', onOnline);
+      window.addEventListener('offline', onOffline);
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', onVisibility);
+      }
+      cleanups.push(() => {
+        window.removeEventListener('online', onOnline);
+        window.removeEventListener('offline', onOffline);
+        if (typeof document !== 'undefined') {
+          document.removeEventListener('visibilitychange', onVisibility);
+        }
+      });
+    } else if (AppState && typeof AppState.addEventListener === 'function') {
+      const sub = AppState.addEventListener('change', (nextState: AppStateStatus) => {
+        if (nextState === 'background' || nextState === 'inactive') {
+          backgroundedAtRef.current = Date.now();
+        } else if (nextState === 'active') {
+          const bgAt = backgroundedAtRef.current;
+          backgroundedAtRef.current = null;
+          const staleThresholdMs = configRef.current.keepAlive * 1000;
+          const sleptTooLong = bgAt !== null && Date.now() - bgAt >= staleThresholdMs;
+          checkAndRecoverConnection(sleptTooLong);
+        }
+      });
+      cleanups.push(() => sub?.remove?.());
+    }
+
+    return () => {
+      cleanups.forEach((fn) => fn());
+    };
+  }, [recordError]);
+
+  // Clean shutdown on unmount
+  useEffect(() => {
+    const scheduler = reconnectSchedulerRef.current;
+    const guard = sessionGuardRef.current;
+    return () => {
+      scheduler.markManualDisconnect();
+      guard.invalidate();
+      safeTeardownPahoClient(clientRef.current);
+      clientRef.current = null;
+    };
+  }, []);
 
   const value: MqttContextValue = {
     status,
     isConnected: status === 'CONNECTED',
+    isNetworkOffline,
     config,
     brokerConfig: config,
     lastError,
+    lastDiagnosticError,
     reconnectAttempt,
+    nextRetryAtMs,
+    reconnectCount,
+    sessionGen,
     connect,
     reconnect,
     disconnect,
@@ -285,7 +496,7 @@ export const MqttProvider: React.FC<{
 export const useMqtt = (): MqttContextValue => {
   const context = useContext(MqttContext);
   if (!context) {
-    throw new Error('useMqtt must be used within an MqttProvider');
+    throw new Error('useMqtt must be used within a MqttProvider');
   }
   return context;
 };

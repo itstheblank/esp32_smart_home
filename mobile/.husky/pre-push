@@ -11,28 +11,26 @@ while read local_ref local_sha remote_ref remote_sha; do
   done
 done
 
-# 1. Validate branch name: allow feat/..., fix/..., chore/..., docs/..., etc.
+# 1. Validate branch name: allow checkpoint*, feat/..., fix/..., chore/..., docs/..., etc.
 CURRENT_BRANCH=$(git branch --show-current)
-PATTERN="^(feat|fix|hotfix|docs|style|refactor|perf|test|build|ci|chore|release)\/[a-z0-9][a-z0-9-]*[a-z0-9]$|^main$|^dev$"
+PATTERN="^(feat|fix|hotfix|docs|style|refactor|perf|test|build|ci|chore|release)\/[a-z0-9][a-z0-9-]*[a-z0-9]$|^checkpoint[0-9]+$|^main$|^dev$"
 if ! echo "$CURRENT_BRANCH" | grep -Eq "$PATTERN"; then
   echo "❌ Tên nhánh '$CURRENT_BRANCH' không đúng chuẩn!"
-  echo "Quy chuẩn: <type>/<description> (Ví dụ: feat/ui-dashboard, fix/mqtt-reconnect)"
+  echo "Quy chuẩn: <type>/<description> (Ví dụ: feat/ui-dashboard, fix/mqtt-reconnect) hoặc checkpoint1"
   exit 1
 fi
 echo "✅ Tên nhánh '$CURRENT_BRANCH' hợp lệ."
 
-# 2. If mobile_app changed, run bundle export check
+# 2. If mobile changed, run workspace tests + contract guard
 if git diff --name-only origin/main...HEAD 2>/dev/null | grep -q "^mobile/"; then
-  echo "⏳ Verifying Expo bundle export..."
-  cd mobile/mobile_app && npx expo export --platform android
+  echo "⏳ Verifying Mobile workspace tests & contract guard..."
+  (cd mobile && pnpm validate:contract && pnpm test)
   STATUS=$?
-  cd ../..
   if [ $STATUS -ne 0 ]; then
-    echo "❌ Expo bundle export failed. Fix build errors before pushing."
+    echo "❌ Mobile checks failed. Fix issues before pushing."
     exit 1
   fi
-  echo "✅ Expo bundle export passed."
+  echo "✅ Mobile checks passed."
 fi
 
 echo "🚀 Tất cả kiểm tra pre-push thành công. Đang push..."
-

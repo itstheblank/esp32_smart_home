@@ -58,6 +58,7 @@ export const DEFAULT_DEVICE_IDS = {
 export const MOTION_LOG_ACTIONS = ["MOTION_DETECTED", "MOTION_CLEAR"] as const;
 export const RFID_LOG_ACTIONS = ["RFID_TAG_DETECTED"] as const;
 export const SYSTEM_LOG_ACTIONS = ["ONLINE", "OFFLINE"] as const;
+export const MQTT_ERROR_ACTIONS = ["INVALID_JSON", "MISSING_FIELD"] as const;
 
 /** JSON command published by the app to `smarthome/cmd` (retain = false). */
 export interface MqttCommandPayload {
@@ -105,13 +106,16 @@ export interface AccessEventPayload {
   result: AccessResult;
 }
 
-// Watchdog & Timeout configurations
+// Watchdog, Timeout & Contract Boundary configurations
 export const ASYNC_CONFIG = {
   WATCHDOG_LIGHT_MS: 3000,
   WATCHDOG_DOOR_MS: 4000,
   RFID_DEBOUNCE_MS: 1500,
   PIR_COOLDOWN_MS: 5000,
   MQTT_KEEP_ALIVE_SEC: 30,
+  MAX_CMD_PAYLOAD_BYTES: 160,
   MAX_LOG_PAYLOAD_BYTES: 192,
+  RFID_TAG_LEN_MIN: 1,
+  RFID_TAG_LEN_MAX: 8,
   RING_BUFFER_MAX_SIZE: 50,
 } as const;

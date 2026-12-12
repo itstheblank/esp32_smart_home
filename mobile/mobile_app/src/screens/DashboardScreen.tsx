@@ -6,9 +6,9 @@ import {
   ScrollView,
   TouchableOpacity,
 } from 'react-native';
-import { useDevice } from '../context/DeviceContext';
 import { useTheme } from '../context/ThemeContext';
 import { useI18n } from '../context/I18nContext';
+import { useFeedback } from '../context/FeedbackContext';
 import { EnergyBanner } from '../components/cards/EnergyBanner';
 import { LightControlCard } from '../components/cards/LightControlCard';
 import { DoorSecurityCard } from '../components/cards/DoorSecurityCard';
@@ -16,19 +16,27 @@ import { MotionRadarCard } from '../components/cards/MotionRadarCard';
 import { RfidAccessCard } from '../components/cards/RfidAccessCard';
 import { spacing, radius } from '@repo/design-tokens';
 
+type RoomFilterTab = 'all' | 'living' | 'security';
+
 export const DashboardScreen: React.FC = () => {
-  const { esp32Online } = useDevice();
   const { theme, isDarkMode } = useTheme();
   const { t } = useI18n();
+  const { triggerFeedback } = useFeedback();
 
-  const [activeTab, setActiveTab] = useState<'living' | 'security' | 'bedroom' | 'kitchen'>('living');
+  const [activeTab, setActiveTab] = useState<RoomFilterTab>('all');
 
-  const tabs = [
+  const tabs: ReadonlyArray<{ key: RoomFilterTab; label: string }> = [
+    { key: 'all', label: t('tabAll') },
     { key: 'living', label: t('tabLiving') },
     { key: 'security', label: t('tabSecurity') },
-    { key: 'bedroom', label: t('tabBedroom') },
-    { key: 'kitchen', label: t('tabKitchen') },
-  ] as const;
+  ];
+
+  const handleSelectRoom = (key: RoomFilterTab) => {
+    if (key !== activeTab) {
+      triggerFeedback('ui_selection');
+      setActiveTab(key);
+    }
+  };
 
   return (
     <View style={[styles.container, { backgroundColor: theme.appBackground }]}>
@@ -51,7 +59,7 @@ export const DashboardScreen: React.FC = () => {
             return (
               <TouchableOpacity
                 key={tab.key}
-                onPress={() => setActiveTab(tab.key)}
+                onPress={() => handleSelectRoom(tab.key)}
                 style={[
                   styles.tabChip,
                   {
@@ -80,16 +88,33 @@ export const DashboardScreen: React.FC = () => {
           })}
         </ScrollView>
 
-        {/* 2-Column Device Cards Grid */}
-        <View style={styles.gridRow}>
-          <LightControlCard />
-          <DoorSecurityCard />
-        </View>
+        {/* Filtered 2-Column Device Cards Grid */}
+        {activeTab === 'all' && (
+          <>
+            <View style={styles.gridRow}>
+              <LightControlCard />
+              <DoorSecurityCard />
+            </View>
+            <View style={styles.gridRow}>
+              <MotionRadarCard />
+              <RfidAccessCard />
+            </View>
+          </>
+        )}
 
-        <View style={styles.gridRow}>
-          <MotionRadarCard />
-          <RfidAccessCard />
-        </View>
+        {activeTab === 'living' && (
+          <View style={styles.gridRow}>
+            <LightControlCard />
+            <MotionRadarCard />
+          </View>
+        )}
+
+        {activeTab === 'security' && (
+          <View style={styles.gridRow}>
+            <DoorSecurityCard />
+            <RfidAccessCard />
+          </View>
+        )}
       </ScrollView>
     </View>
   );
@@ -125,4 +150,3 @@ const styles = StyleSheet.create({
     gap: 12,
   },
 });
-

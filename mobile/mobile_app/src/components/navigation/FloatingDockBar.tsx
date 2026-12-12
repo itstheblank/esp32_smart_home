@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
 import { useI18n } from '../../context/I18nContext';
+import { useFeedback } from '../../context/FeedbackContext';
 import { AppIcons } from '../common/AppIcons';
 import { SafeShield } from './SafeShield';
 import { QuickActionsModal } from '../common/QuickActionsModal';
@@ -25,6 +26,7 @@ export const FloatingDockBar: React.FC<FloatingDockBarProps> = ({
 }) => {
   const { isDarkMode } = useTheme();
   const { t } = useI18n();
+  const { triggerFeedback } = useFeedback();
   const [quickActionsVisible, setQuickActionsVisible] = useState(false);
 
   const activeColor = isDarkMode ? '#FFFFFF' : '#111216';
@@ -102,7 +104,10 @@ export const FloatingDockBar: React.FC<FloatingDockBarProps> = ({
                   backgroundColor: isDarkMode ? '#FFFFFF' : '#111216',
                 },
               ]}
-              onPress={() => setQuickActionsVisible(true)}
+              onPress={() => {
+                triggerFeedback('ui_modal_open');
+                setQuickActionsVisible(true);
+              }}
               activeOpacity={0.85}
             >
               <AppIcons.Plus size={24} color={isDarkMode ? '#111216' : '#FFFFFF'} />

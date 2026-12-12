@@ -1,19 +1,43 @@
-import React from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import React, { useEffect, useRef } from 'react';
+import { View, Text, StyleSheet, Animated, Platform } from 'react-native';
 import { useDevice } from '../../context/DeviceContext';
 import { useTheme } from '../../context/ThemeContext';
 import { useI18n } from '../../context/I18nContext';
+import { useShakeAnimation } from '../../hooks/useShakeAnimation';
 import { AppIcons } from '../common/AppIcons';
-import { radius, spacing, elevationStyles } from '@repo/design-tokens';
+import { radius, spacing, elevationStyles, motionTokens } from '@repo/design-tokens';
 
 export const RfidAccessCard: React.FC = () => {
-  const { lastAccessEvent, isSecurityAlert } = useDevice();
+  const { lastAccessEvent, isSecurityAlert, canSendCommands } = useDevice();
   const { theme, isDarkMode } = useTheme();
   const { t } = useI18n();
+  const { translateX, triggerShake } = useShakeAnimation();
+  const popScale = useRef(new Animated.Value(1)).current;
 
   const hasEvent = !!lastAccessEvent;
   const isGranted = hasEvent && lastAccessEvent.result === 'GRANTED';
   const isDenied = hasEvent && lastAccessEvent.result === 'DENIED';
+
+  useEffect(() => {
+    if (!lastAccessEvent) return;
+    if (lastAccessEvent.result === 'DENIED') {
+      triggerShake();
+      return;
+    }
+    const useNativeDriver = Platform.OS !== 'web';
+    Animated.sequence([
+      Animated.timing(popScale, {
+        toValue: 1.12,
+        duration: motionTokens.durationFast,
+        useNativeDriver,
+      }),
+      Animated.timing(popScale, {
+        toValue: 1,
+        duration: motionTokens.durationNormal,
+        useNativeDriver,
+      }),
+    ]).start();
+  }, [lastAccessEvent, triggerShake, popScale]);
 
   const iconBg = isDenied
     ? 'rgba(239, 68, 68, 0.15)'
@@ -40,65 +64,78 @@ export const RfidAccessCard: React.FC = () => {
     : theme.textSecondary;
 
   return (
-    <View
-      style={[
-        styles.card,
-        isDarkMode ? elevationStyles.cardActiveDark : elevationStyles.cardLight,
-        {
-          backgroundColor: theme.surfaceCard,
-          borderColor: isSecurityAlert
-            ? '#EF4444'
-            : isDarkMode ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)',
-          borderWidth: isSecurityAlert ? 2 : 1,
-        },
-      ]}
-    >
-      <View style={styles.headerRow}>
-        <View style={[styles.iconWrapper, { backgroundColor: iconBg }]}>
-          <AppIcons.RfidCard size={26} color={iconColor} />
-        </View>
-
-        <View style={styles.actionSlot}>
-          <View
+    <Animated.View style={[styles.flexWrapper, { transform: [{ translateX }] }]}>
+      <View
+        style={[
+          styles.card,
+          isDarkMode ? elevationStyles.cardActiveDark : elevationStyles.cardLight,
+          {
+            backgroundColor: theme.surfaceCard,
+            borderColor: isSecurityAlert
+              ? '#EF4444'
+              : isGranted
+              ? 'rgba(34, 197, 94, 0.35)'
+              : isDarkMode ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)',
+            borderWidth: isSecurityAlert ? 2 : 1,
+            opacity: canSendCommands ? 1 : 0.72,
+          },
+        ]}
+      >
+        <View style={styles.headerRow}>
+          <Animated.View
             style={[
-              styles.uidBadge,
-              {
-                backgroundColor: isDarkMode ? 'rgba(0,0,0,0.3)' : 'rgba(0,0,0,0.04)',
-              },
+              styles.iconWrapper,
+              { backgroundColor: iconBg, transform: [{ scale: popScale }] },
             ]}
           >
-            <Text style={[styles.uidText, { color: theme.textSecondary }]}>
-              {lastAccessEvent ? lastAccessEvent.uid : '----'}
-            </Text>
+            <AppIcons.RfidCard size={26} color={iconColor} />
+          </Animated.View>
+
+          <View style={styles.actionSlot}>
+            <View
+              style={[
+                styles.uidBadge,
+                {
+                  backgroundColor: isDarkMode ? 'rgba(0,0,0,0.3)' : 'rgba(0,0,0,0.04)',
+                },
+              ]}
+            >
+              <Text style={[styles.uidText, { color: theme.textSecondary }]}>
+                {lastAccessEvent ? lastAccessEvent.uid : '----'}
+              </Text>
+            </View>
+          </View>
+        </View>
+
+        <View style={styles.content}>
+          <Text style={[styles.cardTitle, { color: theme.textPrimary }]} numberOfLines={1}>
+            {t('devRfidTitle')}
+          </Text>
+          <Text style={[styles.cardSub, { color: theme.textSecondary }]} numberOfLines={1}>
+            {t('devRfidSub')}
+          </Text>
+
+          <View style={styles.statusRow}>
+            <View style={[styles.statusPill, { backgroundColor: pillBg }]}>
+              <Text style={[styles.statusText, { color: pillColor }]} numberOfLines={1}>
+                {isDenied
+                  ? t('rfidDenied').toUpperCase()
+                  : isGranted
+                  ? t('rfidStatus').toUpperCase()
+                  : t('rfidWaiting').toUpperCase()}
+              </Text>
+            </View>
           </View>
         </View>
       </View>
-
-      <View style={styles.content}>
-        <Text style={[styles.cardTitle, { color: theme.textPrimary }]} numberOfLines={1}>
-          {t('devRfidTitle')}
-        </Text>
-        <Text style={[styles.cardSub, { color: theme.textSecondary }]} numberOfLines={1}>
-          RC522 (SPI GPIO 5/18/19/21)
-        </Text>
-
-        <View style={styles.statusRow}>
-          <View style={[styles.statusPill, { backgroundColor: pillBg }]}>
-            <Text style={[styles.statusText, { color: pillColor }]}>
-              {isDenied
-                ? t('rfidDenied').toUpperCase()
-                : isGranted
-                ? t('rfidStatus').toUpperCase()
-                : t('rfidWaiting').toUpperCase()}
-            </Text>
-          </View>
-        </View>
-      </View>
-    </View>
+    </Animated.View>
   );
 };
 
 const styles = StyleSheet.create({
+  flexWrapper: {
+    flex: 1,
+  },
   card: {
     flex: 1,
     minHeight: 165,
@@ -161,4 +198,3 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
   },
 });
-

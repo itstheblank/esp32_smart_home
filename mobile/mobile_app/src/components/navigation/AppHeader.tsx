@@ -33,7 +33,10 @@ export const AppHeader: React.FC<AppHeaderProps> = ({ onAvatarPress }) => {
         return `${capWeekday}, ${day} Th${month}`;
       }
     } catch {
-      return currentLang === "en" ? "Friday, Nov 6" : "Thứ Sáu, 6 Th11";
+      const day = String(now.getDate()).padStart(2, "0");
+      const month = String(now.getMonth() + 1).padStart(2, "0");
+      const year = now.getFullYear();
+      return `${day}/${month}/${year}`;
     }
   }, [currentLang]);
 

@@ -3,6 +3,8 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ThemeProvider } from '../context/ThemeContext';
 import { I18nProvider } from '../context/I18nContext';
+import { PreferencesProvider } from '../context/PreferencesContext';
+import { FeedbackProvider } from '../context/FeedbackContext';
 import { MqttProvider } from '../context/MqttContext';
 import { DeviceProvider } from '../context/DeviceContext';
 import { LogProvider } from '../context/LogContext';
@@ -20,11 +22,15 @@ function TestWrapper({
   return (
     <ThemeProvider initialDark={initialDark}>
       <I18nProvider initialLang={initialLang}>
-        <MqttProvider>
-          <DeviceProvider>
-            <LogProvider>{children}</LogProvider>
-          </DeviceProvider>
-        </MqttProvider>
+        <PreferencesProvider>
+          <FeedbackProvider>
+            <LogProvider>
+              <MqttProvider>
+                <DeviceProvider>{children}</DeviceProvider>
+              </MqttProvider>
+            </LogProvider>
+          </FeedbackProvider>
+        </PreferencesProvider>
       </I18nProvider>
     </ThemeProvider>
   );

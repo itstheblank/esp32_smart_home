@@ -10,7 +10,9 @@
       "inputs": ["src/**/*.ts", "src/**/*.tsx", "src/**/*.test.ts", "src/**/*.js"]
     },
     "lint": {},
-    "validate:contract": {},
+    "validate:contract": {
+      "cache": false
+    },
     "format:check": {},
     "dev": {
       "cache": false,
@@ -18,4 +20,3 @@
     }
   }
 }
-

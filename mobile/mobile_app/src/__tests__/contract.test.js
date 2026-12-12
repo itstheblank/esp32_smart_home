@@ -26,10 +26,19 @@ describe('MQTT Contract v2.0.0 Specification Tests', () => {
     expect(cmd.retain).toBe(false);
   });
 
-  it('should publish LWT OFFLINE on smarthome/logs, non-retained', () => {
-    const lwt = load().connection.lastWill;
+  it('should publish LWT OFFLINE on smarthome/logs, non-retained, with byte bounds & RFID byte length', () => {
+    const contract = load();
+    const lwt = contract.connection.lastWill;
     expect(lwt.topic).toBe('smarthome/logs');
     expect(lwt.retain).toBe(false);
     expect(lwt.payload.action).toBe('OFFLINE');
+
+    const cmd = contract.topics.find((t) => t.topic === 'smarthome/cmd');
+    const logs = contract.topics.find((t) => t.topic === 'smarthome/logs');
+    expect(cmd.maxPayloadBytes).toBe(160);
+    expect(logs.maxPayloadBytes).toBe(192);
+    expect(logs.rfid.tagLenUnit).toBe('bytes');
+    expect(logs.rfid.tagLenMin).toBe(1);
+    expect(logs.rfid.tagLenMax).toBe(8);
   });
 });

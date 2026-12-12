@@ -1,11 +1,9 @@
-import React, { useRef, useEffect } from 'react';
+import React from 'react';
 import {
   View,
   Text,
   StyleSheet,
   TouchableOpacity,
-  Animated,
-  Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTheme } from '../context/ThemeContext';
@@ -22,29 +20,6 @@ interface SplashScreenProps {
 export const SplashScreen: React.FC<SplashScreenProps> = ({ onUnlock }) => {
   const { theme, isDarkMode } = useTheme();
   const { t } = useI18n();
-
-  // Pulse animation for gateway auth circle
-  const pulseAnim = useRef(new Animated.Value(1)).current;
-
-  useEffect(() => {
-    const useNativeDriver = Platform.OS !== 'web';
-    const pulseLoop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulseAnim, {
-          toValue: 1.08,
-          duration: 1200,
-          useNativeDriver,
-        }),
-        Animated.timing(pulseAnim, {
-          toValue: 1,
-          duration: 1200,
-          useNativeDriver,
-        }),
-      ])
-    );
-    pulseLoop.start();
-    return () => pulseLoop.stop();
-  }, [pulseAnim]);
 
   // Pure monochrome Dark/Light contrast
   const primaryMonochrome = isDarkMode ? '#FFFFFF' : '#111216';
@@ -182,35 +157,6 @@ const styles = StyleSheet.create({
     fontWeight: '500',
     marginBottom: spacing.xl,
   },
-  centerAuthSlot: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    position: 'relative',
-    marginVertical: 20,
-  },
-  pulseRing: {
-    position: 'absolute',
-    width: 104,
-    height: 104,
-    borderRadius: 52,
-  },
-  authCircleBtn: {
-    width: 80,
-    height: 80,
-    borderRadius: 40,
-    borderWidth: 2,
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.25,
-    shadowRadius: 12,
-    elevation: 8,
-  },
-  authPromptText: {
-    fontSize: 13,
-    fontWeight: '600',
-    marginTop: spacing.lg,
-  },
   bottomSlot: {
     paddingHorizontal: spacing.lg,
     paddingBottom: spacing.lg,
@@ -232,4 +178,3 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
 });
-

@@ -1,9 +1,17 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { Platform } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import React, {
+  createContext,
+  useContext,
+  useState,
+  useEffect,
+  useCallback,
+  useMemo,
+  useRef,
+} from 'react';
 import { StructuredLogEvent, LogCategory, ASYNC_CONFIG } from '@repo/contracts';
-
-const STORAGE_LOGS_KEY = 'APP_LOGS_CACHE';
+import type { TranslationKey } from '../constants/translations';
+import { mergeBoundedRecords, pushBoundedRecord } from '../services/ringBuffer';
+import { DebouncedPersister } from '../services/debouncedPersister';
+import { loadCachedLogs, readCachedLogsSync, saveCachedLogs } from '../services/appStorage';
 
 export interface LogContextValue {
   logs: StructuredLogEvent[];
@@ -12,7 +20,7 @@ export interface LogContextValue {
   appendLog: (
     category: LogCategory,
     level: StructuredLogEvent['level'],
-    translationKey: string,
+    translationKey: TranslationKey,
     params?: Record<string, string | number>,
     rawTopic?: string,
     rawPayload?: string
@@ -24,45 +32,45 @@ export interface LogContextValue {
 const LogContext = createContext<LogContextValue | null>(null);
 
 export const LogProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  // Synchronous web hydration for logs
-  const [logs, setLogs] = useState<StructuredLogEvent[]>(() => {
-    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-      const saved = window.localStorage.getItem(STORAGE_LOGS_KEY);
-      if (saved) {
-        try {
-          return JSON.parse(saved);
-        } catch (_) {}
-      }
-    }
-    return [];
-  });
-
+  const [logs, setLogs] = useState<StructuredLogEvent[]>(() => readCachedLogsSync());
   const [activeFilter, setActiveFilter] = useState<LogCategory | 'ALL'>('ALL');
+  const clearedByUserRef = useRef(false);
+
+  const persisterRef = useRef<DebouncedPersister<StructuredLogEvent[]> | null>(null);
+  if (!persisterRef.current) {
+    persisterRef.current = new DebouncedPersister<StructuredLogEvent[]>(
+      (batch) => saveCachedLogs(batch),
+      400
+    );
+  }
 
   useEffect(() => {
-    AsyncStorage.getItem(STORAGE_LOGS_KEY)
-      .then((saved) => {
-        if (saved) {
-          try {
-            setLogs(JSON.parse(saved));
-          } catch (_) {}
-        }
-      })
-      .catch(() => {});
+    let active = true;
+    loadCachedLogs().then((saved) => {
+      if (active && !clearedByUserRef.current && saved.length > 0) {
+        // Merge-safe hydration: preserve any live MQTT events that arrived before AsyncStorage settled
+        setLogs((prev) =>
+          mergeBoundedRecords(prev, saved, ASYNC_CONFIG.RING_BUFFER_MAX_SIZE, (item) => item.id)
+        );
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
-  const saveLogsToStorage = (updatedLogs: StructuredLogEvent[]) => {
-    AsyncStorage.setItem(STORAGE_LOGS_KEY, JSON.stringify(updatedLogs)).catch(() => {});
-    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(STORAGE_LOGS_KEY, JSON.stringify(updatedLogs));
-    }
-  };
+  useEffect(() => {
+    const persister = persisterRef.current;
+    return () => {
+      persister?.flush();
+    };
+  }, []);
 
   const appendLog = useCallback(
     (
       category: LogCategory,
       level: StructuredLogEvent['level'],
-      translationKey: string,
+      translationKey: TranslationKey,
       params: Record<string, string | number> = {},
       rawTopic?: string,
       rawPayload?: string
@@ -82,12 +90,8 @@ export const LogProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
 
       setLogs((prev) => {
-        // Enforce Ring Buffer bound of 50 items O(1)
-        const updated = [newEntry, ...prev];
-        if (updated.length > ASYNC_CONFIG.RING_BUFFER_MAX_SIZE) {
-          updated.length = ASYNC_CONFIG.RING_BUFFER_MAX_SIZE;
-        }
-        saveLogsToStorage(updated);
+        const updated = pushBoundedRecord(prev, newEntry, ASYNC_CONFIG.RING_BUFFER_MAX_SIZE);
+        persisterRef.current?.schedule(updated);
         return updated;
       });
     },
@@ -95,14 +99,16 @@ export const LogProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const clearLogs = useCallback(() => {
+    clearedByUserRef.current = true;
+    persisterRef.current?.cancel();
     setLogs([]);
-    saveLogsToStorage([]);
+    void saveCachedLogs([]);
   }, []);
 
-  const filteredLogs = logs.filter((log) => {
-    if (activeFilter === 'ALL') return true;
-    return log.category === activeFilter;
-  });
+  const filteredLogs = useMemo(() => {
+    if (activeFilter === 'ALL') return logs;
+    return logs.filter((log) => log.category === activeFilter);
+  }, [logs, activeFilter]);
 
   const value: LogContextValue = {
     logs,

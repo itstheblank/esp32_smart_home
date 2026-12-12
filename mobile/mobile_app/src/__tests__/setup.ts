@@ -61,6 +61,10 @@ vi.mock('react-native', () => ({
     OS: 'web',
     select: (obj: any) => obj?.web ?? obj?.default,
   },
+  AppState: {
+    currentState: 'active',
+    addEventListener: vi.fn(() => ({ remove: vi.fn() })),
+  },
   Dimensions: {
     get: () => ({ width: 375, height: 812 }),
   },
@@ -87,6 +91,33 @@ vi.mock('react-native', () => ({
 
 vi.mock('expo-status-bar', () => ({
   StatusBar: () => null,
+}));
+
+vi.mock('expo-haptics', () => ({
+  ImpactFeedbackStyle: {
+    Light: 'light',
+    Medium: 'medium',
+    Heavy: 'heavy',
+  },
+  NotificationFeedbackType: {
+    Success: 'success',
+    Warning: 'warning',
+    Error: 'error',
+  },
+  selectionAsync: vi.fn().mockResolvedValue(undefined),
+  impactAsync: vi.fn().mockResolvedValue(undefined),
+  notificationAsync: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock('expo-audio', () => ({
+  setAudioModeAsync: vi.fn().mockResolvedValue(undefined),
+  createAudioPlayer: vi.fn(() => ({
+    volume: 1,
+    seekTo: vi.fn().mockResolvedValue(undefined),
+    play: vi.fn(),
+    pause: vi.fn(),
+    remove: vi.fn(),
+  })),
 }));
 
 vi.mock('react-native-safe-area-context', () => ({

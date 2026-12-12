@@ -6,106 +6,154 @@ import {
   ScrollView,
   TextInput,
   TouchableOpacity,
-  Switch,
-  Platform,
 } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useMqtt } from '../context/MqttContext';
 import { useTheme } from '../context/ThemeContext';
 import { useI18n } from '../context/I18nContext';
+import {
+  usePreferences,
+  type NotificationBooleanKey,
+  type SensoryBooleanKey,
+} from '../context/PreferencesContext';
+import { useFeedback } from '../context/FeedbackContext';
+import {
+  DOOR_OPEN_THRESHOLD_OPTIONS,
+  loadGuideDismissed,
+  readGuideDismissedSync,
+  saveGuideDismissed,
+  type DoorOpenThresholdSec,
+  type SoundVolumeLevel,
+} from '../services/appStorage';
+import { TOAST_PRIORITY } from '../services/toastQueue';
 import { AppIcons } from '../components/common/AppIcons';
 import { LiveStatusDot } from '../components/common/LiveStatusDot';
+import {
+  SettingToggleRow,
+  SegmentedPillGroup,
+} from '../components/settings/SettingsControls';
+import { TroubleshootCard } from '../components/settings/TroubleshootCard';
 import { radius, spacing } from '@repo/design-tokens';
 
-const STORAGE_NOTIF_PREFIX = 'SMARTHOME_NOTIF_CFG_';
-const STORAGE_GUIDE_KEY = 'esp32_guide_dismissed';
-
 export const SettingsScreen: React.FC = () => {
-  const { brokerConfig, isConnected, connect, disconnect } = useMqtt();
+  const { brokerConfig, isConnected, status: brokerStatus, isNetworkOffline, connect, disconnect } = useMqtt();
   const { theme, isDarkMode } = useTheme();
   const { t } = useI18n();
+  const {
+    notifCfg,
+    sensoryCfg,
+    toggleNotif,
+    setDoorOpenThresholdSec,
+    toggleSensoryFlag,
+    setSoundVolume,
+  } = usePreferences();
+  const { triggerFeedback, showToast } = useFeedback();
 
   // Broker form state
   const [host, setHost] = useState(brokerConfig.host);
   const [port, setPort] = useState(String(brokerConfig.port));
   const [path, setPath] = useState(brokerConfig.path);
-  const [showGuide, setShowGuide] = useState<boolean>(() => {
-    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-      return window.localStorage.getItem(STORAGE_GUIDE_KEY) !== 'true';
-    }
-    return true;
-  });
+  const [showGuide, setShowGuide] = useState<boolean>(() => !readGuideDismissedSync());
 
-  // Keep form fields synced if brokerConfig changes externally
   useEffect(() => {
     setHost(brokerConfig.host);
     setPort(String(brokerConfig.port));
     setPath(brokerConfig.path);
   }, [brokerConfig.host, brokerConfig.port, brokerConfig.path]);
 
-  // Notification toggles state (8 options)
-  const [notifCfg, setNotifCfg] = useState(() => {
-    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-      const saved = window.localStorage.getItem(`${STORAGE_NOTIF_PREFIX}STATE`);
-      if (saved) {
-        try {
-          return JSON.parse(saved);
-        } catch (_) {}
-      }
-    }
-    return {
-      doorToggle: true,
-      lightToggle: true,
-      securityAck: true,
-      brokerStatus: true,
-      deniedAlert: true,
-      doorOpen: true,
-      motionAlert: true,
-      lwtAlert: true,
-    };
-  });
-
   useEffect(() => {
-    AsyncStorage.getItem(`${STORAGE_NOTIF_PREFIX}STATE`).then((data) => {
-      if (data) {
-        try {
-          setNotifCfg(JSON.parse(data));
-        } catch (_) {}
+    let active = true;
+    loadGuideDismissed().then((dismissed) => {
+      if (active && dismissed !== null) {
+        setShowGuide(!dismissed);
       }
     });
-
-    AsyncStorage.getItem(STORAGE_GUIDE_KEY).then((data) => {
-      if (data === 'true') {
-        setShowGuide(false);
-      }
-    });
+    return () => {
+      active = false;
+    };
   }, []);
 
-  const toggleNotif = (key: keyof typeof notifCfg) => {
-    setNotifCfg((prev: any) => {
-      const updated = { ...prev, [key]: !prev[key] };
-      const str = JSON.stringify(updated);
-      AsyncStorage.setItem(`${STORAGE_NOTIF_PREFIX}STATE`, str).catch(() => {});
-      if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-        window.localStorage.setItem(`${STORAGE_NOTIF_PREFIX}STATE`, str);
-      }
-      return updated;
-    });
+  const handleToggleNotif = (key: NotificationBooleanKey) => {
+    triggerFeedback('ui_selection');
+    toggleNotif(key);
+  };
+
+  const handleSelectDoorThreshold = (sec: DoorOpenThresholdSec) => {
+    triggerFeedback('ui_selection');
+    setDoorOpenThresholdSec(sec);
+  };
+
+  const handleToggleSensory = (key: SensoryBooleanKey) => {
+    const turningOn = !sensoryCfg[key];
+    toggleSensoryFlag(key);
+    if (turningOn) {
+      triggerFeedback(
+        key === 'soundEnabled' ? 'test_preview' : 'ui_selection',
+        { [key]: true }
+      );
+    }
+  };
+
+  const handleSelectVolume = (volume: SoundVolumeLevel) => {
+    setSoundVolume(volume);
+    triggerFeedback('test_preview', { soundVolume: volume });
+  };
+
+  const handleTestNotification = () => {
+    triggerFeedback('test_preview');
+    showToast(
+      {
+        type: 'success',
+        priority: TOAST_PRIORITY.ACTION,
+        title: t('notifPopupTestTitle'),
+        description: t('notifPopupTestDesc'),
+        dedupeKey: 'test-notif',
+        durationMs: 3600,
+      },
+      'always'
+    );
   };
 
   const handleToggleGuide = (visible: boolean) => {
+    triggerFeedback('ui_selection');
     setShowGuide(visible);
-    const dismissed = (!visible).toString();
-    AsyncStorage.setItem(STORAGE_GUIDE_KEY, dismissed).catch(() => {});
-    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(STORAGE_GUIDE_KEY, dismissed);
-    }
+    void saveGuideDismissed(!visible);
   };
 
   const handleSaveAndConnect = () => {
+    triggerFeedback('ui_primary_action');
     const parsedPort = parseInt(port, 10) || 8083;
     connect(host.trim(), parsedPort, path.trim());
   };
+
+  const handleDisconnect = () => {
+    triggerFeedback('ui_selection');
+    disconnect();
+  };
+
+  const cardSurfaceStyle = {
+    backgroundColor: theme.surfaceCard,
+    borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)',
+  };
+
+  const inputStyle = [
+    styles.textInput,
+    {
+      backgroundColor: isDarkMode ? 'rgba(0,0,0,0.3)' : '#F9FAFB',
+      color: theme.textPrimary,
+      borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.1)' : '#E5E7EB',
+    },
+  ];
+
+  const doorThresholdOptions = DOOR_OPEN_THRESHOLD_OPTIONS.map((sec) => ({
+    key: sec,
+    label: `${sec}s`,
+  }));
+
+  const volumeOptions: ReadonlyArray<{ key: SoundVolumeLevel; label: string }> = [
+    { key: 'subtle', label: t('volSubtle') },
+    { key: 'normal', label: t('volNormal') },
+    { key: 'loud', label: t('volLoud') },
+  ];
 
   return (
     <View style={[styles.container, { backgroundColor: theme.appBackground }]}>
@@ -125,15 +173,7 @@ export const SettingsScreen: React.FC = () => {
         </View>
 
         {/* Section 1: EMQX MQTT Broker Configuration */}
-        <View
-          style={[
-            styles.sectionCard,
-            {
-              backgroundColor: theme.surfaceCard,
-              borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)',
-            },
-          ]}
-        >
+        <View style={[styles.sectionCard, cardSurfaceStyle]}>
           <View style={styles.cardHeader}>
             <View style={styles.cardHeaderTitleRow}>
               <AppIcons.Settings size={20} color={theme.textPrimary} />
@@ -149,9 +189,35 @@ export const SettingsScreen: React.FC = () => {
                 },
               ]}
             >
-              <LiveStatusDot status={isConnected ? 'online' : 'offline'} size={8} />
-              <Text style={[styles.statusPillText, { color: isConnected ? '#6ae6bd' : '#f58f8f' }]}>
-                {isConnected ? t('statusOnline') : t('statusOffline')}
+              <LiveStatusDot
+                status={
+                  isConnected
+                    ? 'online'
+                    : brokerStatus === 'CONNECTING'
+                    ? 'warning'
+                    : 'offline'
+                }
+                size={8}
+              />
+              <Text
+                style={[
+                  styles.statusPillText,
+                  {
+                    color: isConnected
+                      ? '#6ae6bd'
+                      : brokerStatus === 'CONNECTING'
+                      ? '#F59E0B'
+                      : '#f58f8f',
+                  },
+                ]}
+              >
+                {isNetworkOffline
+                  ? t('statusPausedOffline')
+                  : brokerStatus === 'CONNECTING'
+                  ? t('statusConnecting')
+                  : isConnected
+                  ? t('statusOnline')
+                  : t('statusOffline')}
               </Text>
             </View>
           </View>
@@ -161,14 +227,7 @@ export const SettingsScreen: React.FC = () => {
               {t('cfgHostLabel')}
             </Text>
             <TextInput
-              style={[
-                styles.textInput,
-                {
-                  backgroundColor: isDarkMode ? 'rgba(0,0,0,0.3)' : '#F9FAFB',
-                  color: theme.textPrimary,
-                  borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.1)' : '#E5E7EB',
-                },
-              ]}
+              style={inputStyle}
               value={host}
               onChangeText={setHost}
               placeholder="e.g. 192.168.1.15"
@@ -184,14 +243,7 @@ export const SettingsScreen: React.FC = () => {
                 {t('cfgPortLabel')}
               </Text>
               <TextInput
-                style={[
-                  styles.textInput,
-                  {
-                    backgroundColor: isDarkMode ? 'rgba(0,0,0,0.3)' : '#F9FAFB',
-                    color: theme.textPrimary,
-                    borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.1)' : '#E5E7EB',
-                  },
-                ]}
+                style={inputStyle}
                 value={port}
                 onChangeText={setPort}
                 keyboardType="numeric"
@@ -205,14 +257,7 @@ export const SettingsScreen: React.FC = () => {
                 {t('cfgPathLabel')}
               </Text>
               <TextInput
-                style={[
-                  styles.textInput,
-                  {
-                    backgroundColor: isDarkMode ? 'rgba(0,0,0,0.3)' : '#F9FAFB',
-                    color: theme.textPrimary,
-                    borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.1)' : '#E5E7EB',
-                  },
-                ]}
+                style={inputStyle}
                 value={path}
                 onChangeText={setPath}
                 placeholder="/mqtt"
@@ -222,7 +267,6 @@ export const SettingsScreen: React.FC = () => {
             </View>
           </View>
 
-          {/* Action Buttons */}
           <View style={styles.actionBtnRow}>
             <TouchableOpacity
               style={[
@@ -237,12 +281,7 @@ export const SettingsScreen: React.FC = () => {
               activeOpacity={0.8}
             >
               <AppIcons.Refresh size={16} color={isDarkMode ? '#111216' : '#FFFFFF'} />
-              <Text
-                style={[
-                  styles.primaryBtnText,
-                  { color: isDarkMode ? '#111216' : '#FFFFFF' },
-                ]}
-              >
+              <Text style={[styles.primaryBtnText, { color: isDarkMode ? '#111216' : '#FFFFFF' }]}>
                 {t('btnSaveConnect')}
               </Text>
             </TouchableOpacity>
@@ -257,15 +296,10 @@ export const SettingsScreen: React.FC = () => {
                     borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.15)' : 'rgba(0, 0, 0, 0.12)',
                   },
                 ]}
-                onPress={disconnect}
+                onPress={handleDisconnect}
                 activeOpacity={0.8}
               >
-                <Text
-                  style={[
-                    styles.secondaryBtnText,
-                    { color: isDarkMode ? '#FFFFFF' : '#111216' },
-                  ]}
-                >
+                <Text style={[styles.secondaryBtnText, { color: isDarkMode ? '#FFFFFF' : '#111216' }]}>
                   {t('btnDisconnect')}
                 </Text>
               </TouchableOpacity>
@@ -285,154 +319,161 @@ export const SettingsScreen: React.FC = () => {
             ]}
           >
             <Text style={styles.guideTitle}>{t('guideTitle')}</Text>
-            <Text style={[styles.guideBody, { color: theme.textPrimary }]}>
-              {t('guideBody')}
-            </Text>
-            <TouchableOpacity
-              style={styles.guideGotItBtn}
-              onPress={() => handleToggleGuide(false)}
-            >
+            <Text style={[styles.guideBody, { color: theme.textPrimary }]}>{t('guideBody')}</Text>
+            <TouchableOpacity style={styles.guideGotItBtn} onPress={() => handleToggleGuide(false)}>
               <Text style={styles.guideGotItText}>{t('btnGuideGotItText')}</Text>
             </TouchableOpacity>
           </View>
         ) : (
-          <TouchableOpacity
-            style={styles.restoreGuideBtn}
-            onPress={() => handleToggleGuide(true)}
-          >
+          <TouchableOpacity style={styles.restoreGuideBtn} onPress={() => handleToggleGuide(true)}>
             <Text style={styles.restoreGuideText}>{t('btnRestoreGuide')}</Text>
           </TouchableOpacity>
         )}
 
-        {/* Section 3: Notification Strategy (8 Options) */}
-        <View
-          style={[
-            styles.sectionCard,
-            {
-              backgroundColor: theme.surfaceCard,
-              borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)',
-            },
-          ]}
-        >
+        {/* Section 3: Notification Strategy (All 8 Options + Configurable Door Open Threshold) */}
+        <View style={[styles.sectionCard, cardSurfaceStyle]}>
           <Text style={[styles.sectionTitle, { color: theme.textPrimary, marginBottom: spacing.md }]}>
             {t('notifHeader')}
           </Text>
 
-          {/* Group 1: Controls */}
           <Text style={[styles.groupSubtitle, { color: theme.textSecondary }]}>
             {t('notifSubGroupControls')}
           </Text>
+          <SettingToggleRow
+            title={t('notifDoorToggleTitle')}
+            subtitle={t('notifDoorToggleSub')}
+            value={notifCfg.doorToggle}
+            onToggle={() => handleToggleNotif('doorToggle')}
+          />
+          <SettingToggleRow
+            title={t('notifLightToggleTitle')}
+            subtitle={t('notifLightToggleSub')}
+            value={notifCfg.lightToggle}
+            onToggle={() => handleToggleNotif('lightToggle')}
+          />
+          <SettingToggleRow
+            title={t('notifSecurityAckTitle')}
+            subtitle={t('notifSecurityAckSub')}
+            value={notifCfg.securityAck}
+            onToggle={() => handleToggleNotif('securityAck')}
+            activeColor="#10B981"
+          />
+          <SettingToggleRow
+            title={t('notifBrokerStatusTitle')}
+            subtitle={t('notifBrokerStatusSub')}
+            value={notifCfg.brokerStatus}
+            onToggle={() => handleToggleNotif('brokerStatus')}
+          />
 
-          <View style={styles.toggleRow}>
-            <View style={styles.toggleInfo}>
-              <Text style={[styles.toggleTitle, { color: theme.textPrimary }]}>
-                {t('notifDoorToggleTitle')}
-              </Text>
-              <Text style={[styles.toggleSub, { color: theme.textSecondary }]}>
-                {t('notifDoorToggleSub')}
-              </Text>
-            </View>
-            <Switch
-              value={notifCfg.doorToggle}
-              onValueChange={() => toggleNotif('doorToggle')}
-              thumbColor={notifCfg.doorToggle ? '#2563EB' : '#9CA3AF'}
-            />
-          </View>
-
-          <View style={styles.toggleRow}>
-            <View style={styles.toggleInfo}>
-              <Text style={[styles.toggleTitle, { color: theme.textPrimary }]}>
-                {t('notifLightToggleTitle')}
-              </Text>
-              <Text style={[styles.toggleSub, { color: theme.textSecondary }]}>
-                {t('notifLightToggleSub')}
-              </Text>
-            </View>
-            <Switch
-              value={notifCfg.lightToggle}
-              onValueChange={() => toggleNotif('lightToggle')}
-              thumbColor={notifCfg.lightToggle ? '#2563EB' : '#9CA3AF'}
-            />
-          </View>
-
-          {/* Group 2: Security & Network */}
           <Text style={[styles.groupSubtitle, { color: theme.textSecondary, marginTop: spacing.md }]}>
             {t('notifSubGroupSecurity')}
           </Text>
+          <SettingToggleRow
+            title={t('notifDeniedTitle')}
+            subtitle={t('notifDeniedSub')}
+            value={notifCfg.deniedAlert}
+            onToggle={() => handleToggleNotif('deniedAlert')}
+            activeColor="#EF4444"
+          />
+          <SettingToggleRow
+            title={t('notifDoorOpenTitle')}
+            subtitle={t('notifDoorOpenSub')}
+            value={notifCfg.doorOpen}
+            onToggle={() => handleToggleNotif('doorOpen')}
+            activeColor="#F59E0B"
+          />
+          <SegmentedPillGroup
+            title={t('doorOpenThresholdLabel')}
+            options={doorThresholdOptions}
+            selected={notifCfg.doorOpenThresholdSec}
+            onSelect={handleSelectDoorThreshold}
+            dimmed={!notifCfg.doorOpen}
+          />
+          <SettingToggleRow
+            title={t('notifLwtTitle')}
+            subtitle={t('notifLwtSub')}
+            value={notifCfg.lwtAlert}
+            onToggle={() => handleToggleNotif('lwtAlert')}
+            activeColor="#EF4444"
+          />
+          <SettingToggleRow
+            title={t('notifMotionTitle')}
+            subtitle={t('notifMotionSub')}
+            value={notifCfg.motionAlert}
+            onToggle={() => handleToggleNotif('motionAlert')}
+            activeColor="#F97316"
+          />
 
-          <View style={styles.toggleRow}>
-            <View style={styles.toggleInfo}>
-              <Text style={[styles.toggleTitle, { color: theme.textPrimary }]}>
-                {t('notifDeniedTitle')}
-              </Text>
-              <Text style={[styles.toggleSub, { color: theme.textSecondary }]}>
-                {t('notifDeniedSub')}
-              </Text>
-            </View>
-            <Switch
-              value={notifCfg.deniedAlert}
-              onValueChange={() => toggleNotif('deniedAlert')}
-              thumbColor={notifCfg.deniedAlert ? '#EF4444' : '#9CA3AF'}
-            />
-          </View>
-
-          <View style={styles.toggleRow}>
-            <View style={styles.toggleInfo}>
-              <Text style={[styles.toggleTitle, { color: theme.textPrimary }]}>
-                {t('notifLwtTitle')}
-              </Text>
-              <Text style={[styles.toggleSub, { color: theme.textSecondary }]}>
-                {t('notifLwtSub')}
-              </Text>
-            </View>
-            <Switch
-              value={notifCfg.lwtAlert}
-              onValueChange={() => toggleNotif('lwtAlert')}
-              thumbColor={notifCfg.lwtAlert ? '#EF4444' : '#9CA3AF'}
-            />
-          </View>
-
-          <View style={styles.toggleRow}>
-            <View style={styles.toggleInfo}>
-              <Text style={[styles.toggleTitle, { color: theme.textPrimary }]}>
-                {t('notifMotionTitle')}
-              </Text>
-              <Text style={[styles.toggleSub, { color: theme.textSecondary }]}>
-                {t('notifMotionSub')}
-              </Text>
-            </View>
-            <Switch
-              value={notifCfg.motionAlert}
-              onValueChange={() => toggleNotif('motionAlert')}
-              thumbColor={notifCfg.motionAlert ? '#F97316' : '#9CA3AF'}
-            />
-          </View>
+          <TouchableOpacity
+            style={[
+              styles.testNotifBtn,
+              {
+                backgroundColor: isDarkMode ? 'rgba(37, 99, 235, 0.16)' : 'rgba(37, 99, 235, 0.08)',
+                borderColor: 'rgba(37, 99, 235, 0.3)',
+              },
+            ]}
+            onPress={handleTestNotification}
+            activeOpacity={0.78}
+          >
+            <Text style={styles.testNotifBtnText}>{t('btnTestNotif')}</Text>
+          </TouchableOpacity>
         </View>
 
-        {/* Section 4: Authorized RFID Whitelist */}
-        <View
-          style={[
-            styles.sectionCard,
-            {
-              backgroundColor: theme.surfaceCard,
-              borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)',
-            },
-          ]}
-        >
+        {/* Section 4: Sound Effects & Tactile Haptics (Sensory UX) */}
+        <View style={[styles.sectionCard, cardSurfaceStyle]}>
+          <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>
+            {t('sensoryHeader')}
+          </Text>
+          <Text style={[styles.sectionSub, { color: theme.textSecondary, marginBottom: spacing.sm }]}>
+            {t('sensorySub')}
+          </Text>
+
+          <SettingToggleRow
+            title={t('sensoryHapticsTitle')}
+            subtitle={t('sensoryHapticsSub')}
+            value={sensoryCfg.hapticsEnabled}
+            onToggle={() => handleToggleSensory('hapticsEnabled')}
+            activeColor="#10B981"
+          />
+          <SettingToggleRow
+            title={t('sensorySoundTitle')}
+            subtitle={t('sensorySoundSub')}
+            value={sensoryCfg.soundEnabled}
+            onToggle={() => handleToggleSensory('soundEnabled')}
+          />
+          <SettingToggleRow
+            title={t('sensoryUiClicksTitle')}
+            subtitle={t('sensoryUiClicksSub')}
+            value={sensoryCfg.uiClickSounds}
+            onToggle={() => handleToggleSensory('uiClickSounds')}
+            disabled={!sensoryCfg.soundEnabled}
+          />
+          <SegmentedPillGroup
+            title={t('sensoryVolumeTitle')}
+            subtitle={t('sensoryVolumeSub')}
+            options={volumeOptions}
+            selected={sensoryCfg.soundVolume}
+            onSelect={handleSelectVolume}
+            dimmed={!sensoryCfg.soundEnabled}
+          />
+        </View>
+
+        {/* Section 5: Authorized RFID Whitelist */}
+        <View style={[styles.sectionCard, cardSurfaceStyle]}>
           <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>
             {t('whitelistHeader')}
           </Text>
-          <Text style={[styles.toggleSub, { color: theme.textSecondary, marginBottom: spacing.md }]}>
+          <Text style={[styles.sectionSub, { color: theme.textSecondary, marginBottom: spacing.md }]}>
             {t('whitelistDesc')}
           </Text>
 
           <View style={styles.whitelistItem}>
-            <AppIcons.RfidCard size={20} color="#ccd0ce" />
+            <AppIcons.RfidCard size={20} color="#10B981" />
             <View style={styles.whitelistInfo}>
               <Text style={[styles.whitelistLabel, { color: theme.textPrimary }]}>
                 {t('wlMasterLabel')}
               </Text>
-              <Text style={styles.whitelistUid}>F3 44 2E 12 (Admin Root)</Text>
+              <Text style={styles.whitelistUid}>C4 4E 03 07 (Master Card • rules.json)</Text>
             </View>
           </View>
 
@@ -446,6 +487,9 @@ export const SettingsScreen: React.FC = () => {
             </View>
           </View>
         </View>
+
+        {/* Section 6: Connection Diagnostics & Troubleshoot (Decision 4A) */}
+        <TroubleshootCard />
       </ScrollView>
     </View>
   );
@@ -497,67 +541,69 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '700',
   },
+  sectionSub: {
+    fontSize: 11,
+    marginTop: 2,
+  },
   statusPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 10,
+    paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: radius.full,
-    alignSelf: 'flex-start',
+    gap: 4,
   },
   statusPillText: {
-    fontSize: 11,
+    fontSize: 10,
     fontWeight: '800',
-    letterSpacing: 0.3,
   },
   formGroup: {
-    marginBottom: spacing.sm,
+    marginBottom: spacing.sm + 2,
   },
   rowForm: {
     flexDirection: 'row',
-    gap: 10,
+    gap: spacing.sm,
   },
   inputLabel: {
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '600',
     marginBottom: 4,
   },
   textInput: {
-    borderWidth: 1,
     borderRadius: radius.md,
+    borderWidth: 1,
     paddingHorizontal: 12,
     paddingVertical: 10,
     fontSize: 14,
-    fontFamily: 'monospace',
+    fontWeight: '500',
   },
   actionBtnRow: {
     flexDirection: 'row',
-    gap: 10,
-    marginTop: spacing.sm,
+    gap: spacing.sm,
+    marginTop: spacing.xs,
   },
   primaryBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 12,
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
     borderWidth: 1,
     gap: 6,
   },
   primaryBtnText: {
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '700',
   },
   secondaryBtn: {
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 12,
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
     borderWidth: 1,
   },
   secondaryBtnText: {
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '700',
   },
   guideCard: {
@@ -604,25 +650,18 @@ const styles = StyleSheet.create({
     letterSpacing: 0.8,
     marginBottom: spacing.xs,
   },
-  toggleRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
+  testNotifBtn: {
+    marginTop: spacing.md,
+    paddingVertical: 11,
+    borderRadius: radius.lg,
+    borderWidth: 1,
     alignItems: 'center',
-    paddingVertical: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: 'rgba(0, 0, 0, 0.04)',
+    justifyContent: 'center',
   },
-  toggleInfo: {
-    flex: 1,
-    marginRight: 10,
-  },
-  toggleTitle: {
+  testNotifBtnText: {
+    color: '#2563EB',
     fontSize: 13,
-    fontWeight: '600',
-  },
-  toggleSub: {
-    fontSize: 11,
-    marginTop: 2,
+    fontWeight: '700',
   },
   whitelistItem: {
     flexDirection: 'row',
@@ -645,4 +684,3 @@ const styles = StyleSheet.create({
     marginTop: 1,
   },
 });
-

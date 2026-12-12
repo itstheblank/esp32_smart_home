@@ -1,10 +1,11 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
 import { useDevice } from '../../context/DeviceContext';
 import { useMqtt } from '../../context/MqttContext';
 import { useTheme } from '../../context/ThemeContext';
 import { useI18n } from '../../context/I18nContext';
 import { useAppLogs } from '../../context/LogContext';
+import { useFeedback } from '../../context/FeedbackContext';
 import { AppIcons } from '../common/AppIcons';
 import { LiveStatusDot, StatusDotVariant } from '../common/LiveStatusDot';
 import { radius, spacing } from '@repo/design-tokens';
@@ -16,12 +17,42 @@ import { radius, spacing } from '@repo/design-tokens';
  */
 export const SystemAuditCard: React.FC = () => {
   const { esp32Online, isSecurityAlert, resolveSecurityAlert } = useDevice();
-  const { isConnected, reconnect } = useMqtt();
+  const {
+    isConnected,
+    status: brokerStatus,
+    isNetworkOffline,
+    reconnectAttempt,
+    nextRetryAtMs,
+    lastDiagnosticError,
+    reconnect,
+  } = useMqtt();
   const { logs } = useAppLogs();
   const { theme, isDarkMode } = useTheme();
   const { t, currentLang } = useI18n();
+  const { triggerFeedback } = useFeedback();
+
+  const [countdownSec, setCountdownSec] = useState<number>(0);
+
+  useEffect(() => {
+    if (!nextRetryAtMs || isConnected) {
+      setCountdownSec(0);
+      return;
+    }
+    const update = () => {
+      setCountdownSec(Math.max(0, Math.ceil((nextRetryAtMs - Date.now()) / 1000)));
+    };
+    update();
+    const timer = setInterval(update, 1000);
+    return () => clearInterval(timer);
+  }, [nextRetryAtMs, isConnected]);
+
+  const handleReconnect = () => {
+    triggerFeedback('ui_primary_action');
+    reconnect();
+  };
 
   // Dual-Layer State Machine matching prototype lines 3698-3780
+  const isConnecting = brokerStatus === 'CONNECTING';
   const isBrokerDown = !isConnected;
   const isEspOffline = isConnected && !esp32Online;
   const isBreached = isConnected && isSecurityAlert;
@@ -35,13 +66,29 @@ export const SystemAuditCard: React.FC = () => {
   let showRetry = false;
   let showBrokerReconnect = false;
 
-  if (isBrokerDown) {
-    statusTitle = t('auditBrokerDisconnected');
-    statusColor = theme.textSecondary;
-    subtitleText = t('auditBrokerDisconnectedSub');
+  if (isConnecting) {
+    statusTitle = t('auditConnectingTitle');
+    statusColor = '#3B82F6';
+    subtitleText = lastDiagnosticError ? t(lastDiagnosticError.messageKey) : t('auditBrokerDisconnectedSub');
+    iconBg = isDarkMode ? 'rgba(59, 130, 246, 0.16)' : 'rgba(59, 130, 246, 0.12)';
+    dotVariant = 'WARNING';
+  } else if (isBrokerDown) {
+    statusTitle = isNetworkOffline ? t('statusPausedOffline') : t('auditBrokerDisconnected');
+    statusColor = isNetworkOffline ? '#F59E0B' : theme.textSecondary;
+    subtitleText = isNetworkOffline
+      ? t('auditPausedOfflineSub')
+      : nextRetryAtMs && reconnectAttempt > 0
+      ? t('auditRetrySub', {
+          attempt: reconnectAttempt,
+          sec: countdownSec,
+          reason: lastDiagnosticError ? t(lastDiagnosticError.messageKey) : t('auditBrokerDisconnected'),
+        })
+      : lastDiagnosticError
+      ? t(lastDiagnosticError.messageKey)
+      : t('auditBrokerDisconnectedSub');
     iconBg = isDarkMode ? 'rgba(148, 163, 184, 0.15)' : 'rgba(148, 163, 184, 0.12)';
     dotVariant = 'DISCONNECTED';
-    showBrokerReconnect = true;
+    showBrokerReconnect = !isNetworkOffline;
   } else if (isEspOffline) {
     statusTitle = currentLang === 'vi' ? 'Cảnh Báo Ngoại Tuyến' : 'Hardware Offline';
     statusColor = isDarkMode ? '#F87171' : '#EF4444';
@@ -101,7 +148,7 @@ export const SystemAuditCard: React.FC = () => {
         {showBrokerReconnect && (
           <TouchableOpacity
             style={styles.auditReconnectBtn}
-            onPress={reconnect}
+            onPress={handleReconnect}
             activeOpacity={0.8}
           >
             <AppIcons.Refresh size={12} color="#FFFFFF" />
@@ -112,7 +159,7 @@ export const SystemAuditCard: React.FC = () => {
         {showRetry && (
           <TouchableOpacity
             style={styles.auditRetryBtn}
-            onPress={reconnect}
+            onPress={handleReconnect}
             activeOpacity={0.8}
           >
             <AppIcons.Refresh size={12} color="#FFFFFF" />

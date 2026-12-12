@@ -14,12 +14,21 @@ import {
 // Context Providers
 import { ThemeProvider, useTheme } from './context/ThemeContext';
 import { I18nProvider, useI18n } from './context/I18nContext';
-import { MqttProvider, useMqtt } from './context/MqttContext';
-import { DeviceProvider, useDevice } from './context/DeviceContext';
-import { LogProvider, useAppLogs } from './context/LogContext';
+import { PreferencesProvider } from './context/PreferencesContext';
+import { FeedbackProvider, useFeedback } from './context/FeedbackContext';
+import { MqttProvider } from './context/MqttContext';
+import { DeviceProvider } from './context/DeviceContext';
+import { LogProvider } from './context/LogContext';
 
 // Screens & Navigation
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import {
+  loadSavedTab,
+  loadUnlockedState,
+  readSavedTabSync,
+  readUnlockedStateSync,
+  saveTab,
+  saveUnlockedState,
+} from './services/appStorage';
 import { SplashScreen } from './screens/SplashScreen';
 import { DashboardScreen } from './screens/DashboardScreen';
 import { ActivityLogScreen } from './screens/ActivityLogScreen';
@@ -27,155 +36,58 @@ import { SettingsScreen } from './screens/SettingsScreen';
 import { AppHeader } from './components/navigation/AppHeader';
 import { FloatingDockBar, TabType } from './components/navigation/FloatingDockBar';
 import { InAppNotificationToast } from './components/common/InAppNotificationToast';
-
-const STORAGE_UNLOCKED_KEY = 'APP_IS_UNLOCKED';
-const STORAGE_TAB_KEY = 'APP_CURRENT_TAB';
-
-interface ToastState {
-  visible: boolean;
-  type: 'success' | 'warning' | 'error' | 'info';
-  title: string;
-  description: string;
-}
+import { AppErrorBoundary } from './components/common/AppErrorBoundary';
 
 function MainApp() {
-  // Synchronous web hydration to prevent Splash Screen flashing on refresh
-  const [isUnlocked, setIsUnlocked] = useState<boolean>(() => {
-    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-      return window.localStorage.getItem(STORAGE_UNLOCKED_KEY) === 'true';
-    }
-    return false;
-  });
-
-  const [currentTab, setCurrentTab] = useState<TabType>(() => {
-    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-      const savedTab = window.localStorage.getItem(STORAGE_TAB_KEY);
-      if (savedTab === 'home' || savedTab === 'events' || savedTab === 'settings') {
-        return savedTab as TabType;
-      }
-    }
-    return 'home';
-  });
+  const [isUnlocked, setIsUnlocked] = useState<boolean>(() => readUnlockedStateSync());
+  const [currentTab, setCurrentTab] = useState<TabType>(() => readSavedTabSync());
+  const unlockDirtyRef = useRef(false);
+  const tabDirtyRef = useRef(false);
 
   const { isDarkMode, theme } = useTheme();
-  const { isConnected } = useMqtt();
-  const { isSecurityAlert, lastAccessEvent, esp32Online, doorFsm } = useDevice();
-  const { appendLog } = useAppLogs();
   const { t } = useI18n();
+  const { activeToast, dismissToast, triggerFeedback } = useFeedback();
 
-  // Async restore for Native and Web fallback
+  // Async restore for Native and Web fallback (dirty-guarded against early user taps — M-08)
   useEffect(() => {
-    AsyncStorage.getItem(STORAGE_UNLOCKED_KEY)
-      .then((saved) => {
-        if (saved !== null) {
-          setIsUnlocked(saved === 'true');
-        }
-      })
-      .catch(() => {});
-
-    AsyncStorage.getItem(STORAGE_TAB_KEY)
-      .then((savedTab) => {
-        if (savedTab === 'home' || savedTab === 'events' || savedTab === 'settings') {
-          setCurrentTab(savedTab as TabType);
-        }
-      })
-      .catch(() => {});
+    let active = true;
+    loadUnlockedState().then((saved) => {
+      if (active && !unlockDirtyRef.current && saved !== null) {
+        setIsUnlocked(saved);
+      }
+    });
+    loadSavedTab().then((savedTab) => {
+      if (active && !tabDirtyRef.current && savedTab !== null) {
+        setCurrentTab(savedTab);
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleUnlock = () => {
+    unlockDirtyRef.current = true;
+    triggerFeedback('gateway_unlock');
     setIsUnlocked(true);
-    AsyncStorage.setItem(STORAGE_UNLOCKED_KEY, 'true').catch(() => {});
-    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(STORAGE_UNLOCKED_KEY, 'true');
-    }
+    void saveUnlockedState(true);
   };
 
   const handleLock = () => {
+    unlockDirtyRef.current = true;
+    triggerFeedback('ui_selection');
     setIsUnlocked(false);
-    AsyncStorage.setItem(STORAGE_UNLOCKED_KEY, 'false').catch(() => {});
-    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(STORAGE_UNLOCKED_KEY, 'false');
-    }
+    void saveUnlockedState(false);
   };
 
   const handleSelectTab = (tab: TabType) => {
+    tabDirtyRef.current = true;
+    if (tab !== currentTab) {
+      triggerFeedback('ui_selection');
+    }
     setCurrentTab(tab);
-    AsyncStorage.setItem(STORAGE_TAB_KEY, tab).catch(() => {});
-    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(STORAGE_TAB_KEY, tab);
-    }
+    void saveTab(tab);
   };
-
-  const [toast, setToast] = useState<ToastState>({
-    visible: false,
-    type: 'info',
-    title: '',
-    description: '',
-  });
-
-  const lastDeniedAlertRef = useRef(false);
-  const lastDoorJammedRef = useRef(false);
-  const lastLwtOfflineRef = useRef(false);
-
-  // Watch for security alerts (RFID Denied) on transition
-  useEffect(() => {
-    if (isSecurityAlert && lastAccessEvent && lastAccessEvent.result === 'DENIED') {
-      if (!lastDeniedAlertRef.current) {
-        lastDeniedAlertRef.current = true;
-        setToast({
-          visible: true,
-          type: 'error',
-          title: t('notifPopupDeniedTitle'),
-          description: t('notifPopupDeniedDesc', { uid: lastAccessEvent.uid }),
-        });
-        appendLog(
-          'SECURITY',
-          'ERROR',
-          'LOG_RFID_SCAN',
-          { uid: lastAccessEvent.uid, res: 'DENIED' },
-          'smarthome/logs'
-        );
-      }
-    } else if (!isSecurityAlert) {
-      lastDeniedAlertRef.current = false;
-    }
-  }, [isSecurityAlert, lastAccessEvent, t, appendLog]);
-
-  // Watch for Door Jam on transition
-  useEffect(() => {
-    if (doorFsm === 'JAMMED') {
-      if (!lastDoorJammedRef.current) {
-        lastDoorJammedRef.current = true;
-        setToast({
-          visible: true,
-          type: 'error',
-          title: t('notifPopupDoorJamTitle'),
-          description: t('notifPopupDoorJamDesc'),
-        });
-        appendLog('DOOR', 'ERROR', 'LOG_DOOR_SERVO_JAM');
-      }
-    } else {
-      lastDoorJammedRef.current = false;
-    }
-  }, [doorFsm, t, appendLog]);
-
-  // Watch for ESP32 LWT Offline on transition
-  useEffect(() => {
-    if (isConnected && !esp32Online) {
-      if (!lastLwtOfflineRef.current) {
-        lastLwtOfflineRef.current = true;
-        setToast({
-          visible: true,
-          type: 'warning',
-          title: t('notifPopupLwtTitle'),
-          description: t('notifPopupLwtDesc'),
-        });
-        appendLog('SYSTEM', 'WARN', 'LOG_ESP_OFFLINE');
-      }
-    } else {
-      lastLwtOfflineRef.current = false;
-    }
-  }, [isConnected, esp32Online, t, appendLog]);
 
   if (!isUnlocked) {
     return <SplashScreen onUnlock={handleUnlock} />;
@@ -191,11 +103,38 @@ function MainApp() {
       {/* Global Header Bar: Robot Avatar, Greeting, Date, Language, Theme Mode */}
       <AppHeader onAvatarPress={handleLock} />
 
-      {/* Main Tab Screen Content */}
+      {/* Main Tab Screen Content (Per-screen ErrorBoundary isolates local render faults) */}
       <View style={styles.screenWrapper}>
-        {currentTab === 'home' && <DashboardScreen />}
-        {currentTab === 'events' && <ActivityLogScreen />}
-        {currentTab === 'settings' && <SettingsScreen />}
+        {currentTab === 'home' && (
+          <AppErrorBoundary
+            scopeLabel="Dashboard"
+            title={t('errorBoundaryTitle')}
+            description={t('errorBoundaryDesc')}
+            retryLabel={t('errorBoundaryRetry')}
+          >
+            <DashboardScreen />
+          </AppErrorBoundary>
+        )}
+        {currentTab === 'events' && (
+          <AppErrorBoundary
+            scopeLabel="ActivityLog"
+            title={t('errorBoundaryTitle')}
+            description={t('errorBoundaryDesc')}
+            retryLabel={t('errorBoundaryRetry')}
+          >
+            <ActivityLogScreen />
+          </AppErrorBoundary>
+        )}
+        {currentTab === 'settings' && (
+          <AppErrorBoundary
+            scopeLabel="Settings"
+            title={t('errorBoundaryTitle')}
+            description={t('errorBoundaryDesc')}
+            retryLabel={t('errorBoundaryRetry')}
+          >
+            <SettingsScreen />
+          </AppErrorBoundary>
+        )}
       </View>
 
       {/* Bottom Floating Dock Bar */}
@@ -204,17 +143,23 @@ function MainApp() {
         onSelectTab={handleSelectTab}
       />
 
-      {/* Top Floating Notification Toast */}
+      {/* Priority Queue Floating Notification Toast */}
       <InAppNotificationToast
-        visible={toast.visible}
-        type={toast.type}
-        title={toast.title}
-        description={toast.description}
-        onDismiss={() => setToast((prev) => ({ ...prev, visible: false }))}
+        toastId={activeToast?.id}
+        visible={Boolean(activeToast)}
+        type={activeToast?.type}
+        title={activeToast?.title}
+        description={activeToast?.description}
+        durationMs={activeToast?.durationMs}
+        onDismiss={dismissToast}
         onPress={() => {
-          setToast((prev) => ({ ...prev, visible: false }));
-          if (toast.type === 'error') {
+          const targetTab = activeToast?.actionTab;
+          if (targetTab) {
+            setCurrentTab(targetTab);
+            void saveTab(targetTab);
+          } else if (activeToast?.type === 'error') {
             setCurrentTab('events');
+            void saveTab('events');
           }
         }}
       />
@@ -224,7 +169,7 @@ function MainApp() {
 
 export default function AppRoot() {
   // Load Plus Jakarta Sans (matching prototype.html lines 11 & 85)
-  const [fontsLoaded] = useFonts({
+  useFonts({
     PlusJakartaSans_400Regular,
     PlusJakartaSans_500Medium,
     PlusJakartaSans_600SemiBold,
@@ -260,19 +205,25 @@ export default function AppRoot() {
   }, []);
 
   return (
-    <SafeAreaProvider>
-      <ThemeProvider>
-        <I18nProvider>
-          <MqttProvider autoConnect={true}>
-            <DeviceProvider>
-              <LogProvider>
-                <MainApp />
-              </LogProvider>
-            </DeviceProvider>
-          </MqttProvider>
-        </I18nProvider>
-      </ThemeProvider>
-    </SafeAreaProvider>
+    <AppErrorBoundary scopeLabel="Root">
+      <SafeAreaProvider>
+        <ThemeProvider>
+          <I18nProvider>
+            <PreferencesProvider>
+              <FeedbackProvider>
+                <LogProvider>
+                  <MqttProvider autoConnect={true}>
+                    <DeviceProvider>
+                      <MainApp />
+                    </DeviceProvider>
+                  </MqttProvider>
+                </LogProvider>
+              </FeedbackProvider>
+            </PreferencesProvider>
+          </I18nProvider>
+        </ThemeProvider>
+      </SafeAreaProvider>
+    </AppErrorBoundary>
   );
 }
 
@@ -284,4 +235,3 @@ const styles = StyleSheet.create({
     flex: 1,
   },
 });
-

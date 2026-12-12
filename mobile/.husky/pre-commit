@@ -1,16 +1,24 @@
 #!/bin/sh
-# pre-commit: run quality checks on mobile_app if staged
+# pre-commit: run contract guard & lint when mobile/ or mqtt-contract.json is staged
 
-if git diff --cached --name-only | grep -q "^mobile/"; then
-  echo "⏳ Running mobile_app quality checks (format & contract)..."
-  cd mobile/mobile_app && npm run format:check && npm run validate:contract
+if git diff --cached --name-only | grep -Eq "^(mobile/|docs/contracts/mqtt-contract\.json)"; then
+  echo "⏳ Running mobile quality checks (contract guard & lint)..."
+  (cd mobile && pnpm validate:contract && pnpm lint)
   STATUS=$?
-  cd ../..
   if [ $STATUS -ne 0 ]; then
-    echo "❌ Quality check failed in mobile_app. Fix issues before committing."
+    echo "❌ Quality check failed in mobile/. Fix issues before committing."
+    exit 1
+  fi
+fi
+
+if git diff --cached --name-only | grep -Eq "^(scripts/|docs/contracts/mqtt-contract\.json)"; then
+  echo "⏳ Running scripts v2 verification..."
+  python3 -m unittest discover -s scripts/tests -v 2>/dev/null || python -m unittest discover -s scripts/tests -v
+  STATUS=$?
+  if [ $STATUS -ne 0 ]; then
+    echo "❌ Scripts v2 tests failed. Fix issues before committing."
     exit 1
   fi
 fi
 
 echo "✅ Pre-commit checks passed."
-
