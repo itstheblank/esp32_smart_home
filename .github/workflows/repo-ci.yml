@@ -1,0 +1,131 @@
+name: Repo CI (Scripts v2, Server & Firmware)
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+      - checkpoint1
+      - "feat/**"
+      - "fix/**"
+      - "refactor/**"
+      - "test/**"
+      - "ci/**"
+    paths:
+      - "scripts/**"
+      - "docs/contracts/**"
+      - "server/**"
+      - "src/**"
+      - "test/**"
+      - "platformio.ini"
+      - ".github/workflows/repo-ci.yml"
+  pull_request:
+    branches:
+      - main
+      - dev
+      - checkpoint1
+    paths:
+      - "scripts/**"
+      - "docs/contracts/**"
+      - "server/**"
+      - "src/**"
+      - "test/**"
+      - "platformio.ini"
+      - ".github/workflows/repo-ci.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/dev' }}
+
+jobs:
+  # ─── 1. Scripts v2 Wire & Contract Tests (Python stdlib only) ──────────────
+  scripts-v2:
+    name: Scripts v2 & Golden Runner Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate Contract JSON Syntax
+        run: python -m json.tool docs/contracts/mqtt-contract.json > /dev/null
+
+      - name: Byte-Compile Python Scripts
+        run: python -m compileall -q scripts
+
+      - name: Run Scripts v2 Unit & Wire Integration Tests
+        run: python -m unittest discover -s scripts/tests -v
+
+  # ─── 2. Server Python Checks & Unit Tests ──────────────────────────────────
+  server-check:
+    name: Server Python Checks & Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Server Dependencies
+        run: pip install -r server/requirements.txt
+
+      - name: Byte-Compile Server Modules
+        run: python -m compileall -q server
+
+      - name: Run Server Unit Tests (when present)
+        run: |
+          if [ -d "server/tests" ]; then
+            python -m unittest discover -s server/tests -v
+          else
+            echo "server/tests not present yet — syntax check passed."
+          fi
+
+  # ─── 3. Firmware Build & Native Unit Tests (PlatformIO) ────────────────────
+  firmware-check:
+    name: Firmware Build & Native Unity Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache PlatformIO Packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+          restore-keys: pio-${{ runner.os }}-
+
+      - name: Install PlatformIO CLI
+        run: pip install --upgrade platformio
+
+      - name: Run Native Unity Tests (when test/ exists)
+        run: |
+          if [ -d "test" ] && [ -n "$(ls -A test)" ]; then
+            pio test -e native
+          else
+            echo "test/ not populated yet — skipping native Unity tests."
+          fi
+
+      - name: Build ESP32 Firmware (wt32-eth01)
+        run: pio run -e wt32-eth01

@@ -1,21 +1,22 @@
 #!/usr/bin/env python3
 """Fake ESP32 smart-home device for integration tests without hardware.
 
-Implements contract v1.0.0 (docs/mqtt-contract.json):
+Implements MQTT contract v2.0.0 (docs/contracts/mqtt-contract.json):
 - connects with client id FakeESP32_Test (never ESP32_SmartHome_Core),
-- registers the Last Will OFFLINE/retained on smarthome/state/online,
-- publishes ONLINE (retained) after connecting,
-- subscribes smarthome/cmd/+, validates payloads against the contract,
-  publishes the matching retained state (CLOSE -> CLOSED) only for valid
-  commands; invalid or unknown commands are logged and ignored,
-- on Ctrl+C publishes OFFLINE (retained) before DISCONNECT (contract §4.7);
-  on SIGKILL the broker publishes the LWT instead.
+- registers Last Will on smarthome/logs (retain=false):
+  {"device":"SYSTEM","id":0,"action":"OFFLINE","success":true,"data":{}},
+- publishes SYSTEM/ONLINE plus initial device logs (LIGHT/OFF, DOOR/CLOSE,
+  MOTION_SENSOR/MOTION_CLEAR) on smarthome/logs with retain=false,
+- subscribes smarthome/cmd, validates JSON commands fail-closed (<= 160 bytes),
+  updates simulated state and publishes success:true logs for valid commands or
+  bounded success:false logs (<= 192 bytes) while leaving state unchanged,
+- on clean shutdown (SIGINT/SIGTERM/SIGBREAK) publishes SYSTEM/OFFLINE before
+  DISCONNECT; on hard kill the broker publishes the registered LWT instead.
 
---replay FILE re-sends a recorded message trace. The file is a JSON list of
-entries like {"topic": "smarthome/state/door", "payload": "OPEN",
-"retain": true, "delay_ms": 250} (retain/delay_ms optional).
+--replay FILE re-sends a recorded message trace. Each entry is
+{"topic": "smarthome/logs", "payload": {... or "..."}, "retain": false, "delay_ms": 250}.
 
-Uses only Python's standard library, speaking the MQTT 3.1.1 wire format directly.
+Uses only Python's standard library, speaking the MQTT 3.1.1 wire format via scripts/mqtt_wire.py.
 """
 
 import argparse
@@ -23,206 +24,297 @@ from contextlib import ExitStack, suppress
 from datetime import datetime
 import json
 from pathlib import Path
-import socket
-import struct
+import signal
 import sys
 import time
 import uuid
 
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
 
-CONTRACT_PATH = Path(__file__).resolve().parents[1] / "docs" / "mqtt-contract.json"
+from mqtt_wire import (  # noqa: E402
+    MQTTError,
+    RESERVED_ESP32_CLIENT_ID,
+    connect_broker,
+    encode_json,
+    packet,
+    parse_publish,
+    port_number,
+    publish,
+    read_exact,
+    read_packet,
+    send_packet,
+    send_ping,
+    send_ping_request,
+    subscribe_topic,
+    timeout_seconds,
+    utf8_field,
+    validate_client_id,
+)
 
-# Contract §3: the CLOSE command maps to the CLOSED state payload.
-PAYLOAD_ALIASES = {"CLOSE": "CLOSED"}
-
-
-class MQTTError(Exception):
-    """A broker packet did not satisfy the MQTT 3.1.1 contract."""
-
-
-def utf8_field(value):
-    encoded = value.encode("utf-8")
-    return struct.pack("!H", len(encoded)) + encoded
-
-
-def packet(header, body):
-    remaining = len(body)
-    length = bytearray()
-    while True:
-        digit = remaining % 128
-        remaining //= 128
-        length.append(digit | (0x80 if remaining else 0))
-        if not remaining:
-            return bytes([header]) + bytes(length) + body
-
-
-def read_exact(sock, count, deadline):
-    result = bytearray()
-    while len(result) < count:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError("Timed out waiting for a complete MQTT packet")
-        sock.settimeout(remaining)
-        chunk = sock.recv(count - len(result))
-        if not chunk:
-            raise MQTTError("Broker closed the connection before the packet completed")
-        result.extend(chunk)
-    return bytes(result)
+CONTRACT_PATH = Path(__file__).resolve().parents[1] / "docs" / "contracts" / "mqtt-contract.json"
+DEFAULT_LOGS_MAX_BYTES = 192
+DEFAULT_CMD_MAX_BYTES = 160
 
 
-def read_packet(sock, timeout):
-    deadline = time.monotonic() + timeout
-    header = read_exact(sock, 1, deadline)[0]
-    remaining = 0
-    for index in range(4):
-        digit = read_exact(sock, 1, deadline)[0]
-        remaining += (digit & 0x7F) * (128 ** index)
-        if not digit & 0x80:
-            break
-    else:
-        raise MQTTError("Invalid MQTT Remaining Length: more than four bytes")
-    if remaining > 1024 * 1024:
-        raise MQTTError("Unexpected MQTT packet larger than 1 MiB")
-    return header, read_exact(sock, remaining, deadline)
-
-
-def send_packet(sock, header, body, timeout):
-    sock.settimeout(timeout)
-    sock.sendall(packet(header, body))
+class ShutdownRequested(Exception):
+    """Raised when the process receives a graceful stop signal."""
 
 
 def log(message):
     print(f"[{datetime.now().strftime('%H:%M:%S')}] {message}", flush=True)
 
 
-def load_contract():
-    return json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
+def load_contract(path=CONTRACT_PATH):
+    return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-def build_command_map(contract):
-    """cmd topic -> state topic + allowed payloads, straight from the contract."""
-    states = {t["topic"]: t for t in contract["topics"] if t["type"] == "state"}
-    mapping = {}
-    for entry in contract["topics"]:
-        if entry["type"] != "command":
-            continue
-        state_topic = entry["topic"].replace("/cmd/", "/state/", 1)
-        state = states.get(state_topic)
-        if state is None:
-            continue
-        mapping[entry["topic"]] = {
-            "payloads": {p.encode("utf-8") for p in entry["payloads"]},
-            "state_topic": state_topic,
-            "state_payloads": {p.encode("utf-8") for p in state["payloads"]},
-            "state_retain": state["retain"],
+def build_contract_config(contract):
+    """Extract contract v2.0.0 topics, bounds, allowed commands, and LWT settings."""
+    if contract.get("version") != "2.0.0":
+        raise ValueError(f"Unsupported MQTT contract version: {contract.get('version')!r}")
+
+    topics = {entry["topic"]: entry for entry in contract.get("topics", [])}
+    cmd_entry = topics.get("smarthome/cmd")
+    logs_entry = topics.get("smarthome/logs")
+    if cmd_entry is None or logs_entry is None:
+        raise ValueError("Contract v2.0.0 must define 'smarthome/cmd' and 'smarthome/logs'")
+
+    conn = contract["connection"]
+    lwt = conn["lastWill"]
+    lwt_payload_bytes = encode_json(lwt["payload"])
+
+    commands = {
+        device: set(actions)
+        for device, actions in cmd_entry.get("commands", {}).items()
+    }
+
+    return {
+        "cmd_topic": cmd_entry["topic"],
+        "cmd_retain": bool(cmd_entry.get("retain", False)),
+        "cmd_max_bytes": int(cmd_entry.get("maxPayloadBytes", DEFAULT_CMD_MAX_BYTES)),
+        "logs_topic": logs_entry["topic"],
+        "logs_retain": bool(logs_entry.get("retain", False)),
+        "logs_max_bytes": int(logs_entry.get("maxPayloadBytes", DEFAULT_LOGS_MAX_BYTES)),
+        "commands": commands,
+        "keep_alive": int(conn.get("keepAliveSec", 30)),
+        "esp32_client_id": conn.get("esp32ClientId", RESERVED_ESP32_CLIENT_ID),
+        "will": {
+            "topic": lwt["topic"],
+            "retain": bool(lwt.get("retain", False)),
+            "payload": lwt_payload_bytes,
+        },
+        "online_payload": {
+            "device": "SYSTEM",
+            "id": 0,
+            "action": "ONLINE",
+            "success": True,
+            "data": {},
+        },
+        "offline_payload": dict(lwt["payload"]),
+    }
+
+
+class VirtualEsp32State:
+    """Pure simulated ESP32 actuator state matching src/core/command_dispatcher.cpp."""
+
+    def __init__(self, config, light_id=1, door_id=1, motion_id=1, simulate_door_jam=False):
+        self.config = config
+        self.simulate_door_jam = bool(simulate_door_jam)
+        self.unit_ids = {
+            "LIGHT": light_id,
+            "DOOR": door_id,
+            "MOTION_SENSOR": motion_id,
         }
-    return mapping
+        self.light_state = "OFF"
+        self.door_state = "CLOSE"
+        self.motion_state = "MOTION_CLEAR"
+
+    def initial_logs(self):
+        return [
+            {
+                "device": "LIGHT",
+                "id": self.unit_ids["LIGHT"],
+                "action": self.light_state,
+                "success": True,
+                "data": {},
+            },
+            {
+                "device": "DOOR",
+                "id": self.unit_ids["DOOR"],
+                "action": self.door_state,
+                "success": True,
+                "data": {},
+            },
+            {
+                "device": "MOTION_SENSOR",
+                "id": self.unit_ids["MOTION_SENSOR"],
+                "action": self.motion_state,
+                "success": True,
+                "data": {},
+            },
+        ]
+
+    def _bounded_failure_log(self, device, dev_id, action):
+        entry = {
+            "device": device,
+            "id": dev_id,
+            "action": action,
+            "success": False,
+            "data": {},
+        }
+        if len(encode_json(entry)) <= self.config["logs_max_bytes"]:
+            return entry
+        return {
+            "device": "UNKNOWN",
+            "id": dev_id if 0 <= dev_id <= 255 else 0,
+            "action": "INVALID_JSON",
+            "success": False,
+            "data": {},
+        }
+
+    def handle_command(self, raw_payload):
+        """Validate a raw `smarthome/cmd` payload and return a bounded `smarthome/logs` dict."""
+        if len(raw_payload) > self.config["cmd_max_bytes"]:
+            return self._bounded_failure_log("UNKNOWN", 0, "INVALID_JSON")
+
+        try:
+            doc = json.loads(raw_payload.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return self._bounded_failure_log("UNKNOWN", 0, "INVALID_JSON")
+
+        if not isinstance(doc, dict):
+            return self._bounded_failure_log("UNKNOWN", 0, "INVALID_JSON")
+
+        device = doc.get("device")
+        action = doc.get("action")
+        raw_id = doc.get("id", 0)
+        dev_id = raw_id if isinstance(raw_id, int) and not isinstance(raw_id, bool) else 0
+
+        if not isinstance(device, str) or not device or not isinstance(action, str) or not action:
+            return self._bounded_failure_log(
+                device if isinstance(device, str) and device else "UNKNOWN",
+                dev_id,
+                action if isinstance(action, str) and action else "MISSING_FIELD",
+            )
+
+        data = doc.get("data", {})
+        if not isinstance(data, dict):
+            return self._bounded_failure_log(device, dev_id, action)
+
+        allowed_actions = self.config["commands"].get(device)
+        expected_id = self.unit_ids.get(device)
+        if allowed_actions is None or dev_id != expected_id or action not in allowed_actions:
+            return self._bounded_failure_log(device, dev_id, action)
+
+        if device == "LIGHT":
+            self.light_state = action
+        elif device == "DOOR":
+            if self.simulate_door_jam:
+                # Intentional no-reply simulation so clients exercise 4s Door Jam Watchdog
+                return None
+            self.door_state = action
+
+        return {
+            "device": device,
+            "id": dev_id,
+            "action": action,
+            "success": True,
+            "data": {},
+        }
 
 
-def connect_broker(stack, host, port, client_id, timeout, will=None, keep_alive=0):
-    sock = stack.enter_context(socket.create_connection((host, port), timeout))
-    flags = 0x02  # clean session
-    body = utf8_field("MQTT") + b"\x04"
-    if will is not None:
-        # will flag (0x04) + will QoS 0 (0) + will retain (0x20)
-        flags |= 0x04 | 0x20
-        body += bytes([flags]) + struct.pack("!H", keep_alive)
-        body += utf8_field(client_id) + utf8_field(will["topic"]) + utf8_field(will["payload"])
-    else:
-        body += bytes([flags]) + struct.pack("!H", keep_alive) + utf8_field(client_id)
-    send_packet(sock, 0x10, body, timeout)
-    header, ack = read_packet(sock, timeout)
-    if header != 0x20 or len(ack) != 2:
-        raise MQTTError(f"Expected CONNACK, received header 0x{header:02x}, body {ack!r}")
-    if ack[1]:
-        raise MQTTError(f"CONNECT rejected by broker (code {ack[1]})")
-    return sock
+def publish_log(sock, cfg, entry, timeout):
+    encoded = encode_json(entry)
+    if len(encoded) > cfg["logs_max_bytes"]:
+        raise ValueError(
+            f"Log payload ({len(encoded)} bytes) exceeds contract limit {cfg['logs_max_bytes']}"
+        )
+    publish(sock, cfg["logs_topic"], encoded, cfg["logs_retain"], timeout)
+    return encoded
 
 
-def subscribe_topic(sock, topic, timeout):
-    packet_id = 1
-    body = struct.pack("!H", packet_id) + utf8_field(topic) + b"\x00"
-    send_packet(sock, 0x82, body, timeout)
-    header, ack = read_packet(sock, timeout)
-    expected = struct.pack("!H", packet_id) + b"\x00"
-    if header != 0x90 or ack != expected:
-        raise MQTTError(f"Expected SUBACK for {topic!r}; got 0x{header:02x}, {ack!r}")
+def _install_graceful_signal_handlers():
+    def _on_signal(_signum, _frame):
+        raise ShutdownRequested()
 
-
-def publish(sock, topic, payload, retain, timeout):
-    header = 0x30 | (0x01 if retain else 0x00)
-    send_packet(sock, header, utf8_field(topic) + payload, timeout)
-
-
-def parse_publish(header, body):
-    """Return (topic, payload, retain) for a QoS 0 PUBLISH, else None."""
-    if (header & 0xF0) != 0x30:
-        return None
-    topic_length = struct.unpack("!H", body[:2])[0]
-    topic = body[2:2 + topic_length].decode("utf-8", "replace")
-    return topic, body[2 + topic_length:], bool(header & 0x01)
-
-
-def send_ping(sock, timeout):
-    send_packet(sock, 0xC0, b"", timeout)
-    header, _ = read_packet(sock, timeout)
-    if header != 0xD0:
-        raise MQTTError(f"Expected PINGRESP, received header 0x{header:02x}")
-
-
-def state_payload_for(entry, payload):
-    if payload in entry["state_payloads"]:
-        return payload
-    return PAYLOAD_ALIASES.get(payload.decode("utf-8"), "").encode("utf-8")
+    for sig_name in ("SIGINT", "SIGTERM", "SIGBREAK"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            with suppress(OSError, ValueError):
+                signal.signal(sig, _on_signal)
 
 
 def run_device(args, contract, stack):
-    mapping = build_command_map(contract)
-    will = contract["last_will"]
-    online_topic = will["topic"]
-    keep_alive = contract.get("keep_alive_seconds", 30)
-    sock = connect_broker(stack, args.host, args.port, args.client_id, args.timeout,
-                          will=will, keep_alive=keep_alive)
-    publish(sock, online_topic, b"ONLINE", True, args.timeout)
-    subscribe_topic(sock, "smarthome/cmd/+", args.timeout)
-    log(f"online as {args.client_id!r}; subscribed smarthome/cmd/+; LWT OFFLINE registered")
+    cfg = build_contract_config(contract)
+    validate_client_id(args.client_id, cfg["esp32_client_id"])
+    state = VirtualEsp32State(cfg, simulate_door_jam=getattr(args, "simulate_door_jam", False))
+    _install_graceful_signal_handlers()
+
+    sock = connect_broker(
+        stack,
+        args.host,
+        args.port,
+        args.client_id,
+        args.timeout,
+        will=cfg["will"],
+        keep_alive=cfg["keep_alive"],
+    )
+    subscribe_topic(sock, cfg["cmd_topic"], args.timeout)
+    publish_log(sock, cfg, cfg["online_payload"], args.timeout)
+    for initial_entry in state.initial_logs():
+        publish_log(sock, cfg, initial_entry, args.timeout)
+
+    log(
+        f"online as {args.client_id!r}; subscribed {cfg['cmd_topic']}; "
+        f"LWT OFFLINE registered on {cfg['logs_topic']} (retain={cfg['will']['retain']})"
+    )
 
     last_seen = time.monotonic()
     try:
         while True:
             try:
-                header, body = read_packet(sock, 1.0)
+                header, body = read_packet(sock, 0.25)
             except TimeoutError:
-                if time.monotonic() - last_seen >= keep_alive / 2:
-                    send_ping(sock, args.timeout)
+                if time.monotonic() - last_seen >= cfg["keep_alive"] / 2:
+                    # Non-blocking PINGREQ avoids crashing if a PUBLISH arrives before PINGRESP
+                    send_ping_request(sock, args.timeout)
                     last_seen = time.monotonic()
                 continue
             last_seen = time.monotonic()
 
-            if (header & 0xF0) != 0x30:
+            if header == 0xD0:  # PINGRESP
                 continue
-            topic, payload, retained = parse_publish(header, body)
-            entry = mapping.get(topic)
-            printable = payload.decode("utf-8", "replace")
-            if entry is None:
-                log(f"IGNORE unknown command topic {topic!r} ({printable!r})")
+
+            parsed = parse_publish(header, body)
+            if parsed is None:
                 continue
-            if payload not in entry["payloads"]:
-                log(f"REJECTED {topic} {printable!r} not in contract — ignored, state unchanged")
+            topic, payload, retained = parsed
+            if topic != cfg["cmd_topic"]:
+                log(f"IGNORE unexpected topic {topic!r}")
                 continue
-            state_topic = entry["state_topic"]
-            state_payload = state_payload_for(entry, payload)
-            publish(sock, state_topic, state_payload, entry["state_retain"], args.timeout)
-            log(f"CMD {topic} {printable!r}{' (retained)' if retained else ''}"
-                f" -> {state_topic}={state_payload.decode('ascii')} (retain={entry['state_retain']})")
-    except KeyboardInterrupt:
-        log("Ctrl+C — publishing OFFLINE before DISCONNECT (contract §4.7)")
-        publish(sock, online_topic, b"OFFLINE", True, args.timeout)
+
+            result_log = state.handle_command(payload)
+            if result_log is None:
+                log(f"SIMULATED DOOR JAM — silently dropped {topic} payload (no smarthome/logs ack)")
+                continue
+            encoded = publish_log(sock, cfg, result_log, args.timeout)
+            status = "OK" if result_log["success"] else "REJECTED"
+            log(
+                f"{status} {topic}{' (retained)' if retained else ''} "
+                f"-> {cfg['logs_topic']}={encoded.decode('utf-8', 'replace')}"
+            )
+    except (KeyboardInterrupt, ShutdownRequested):
+        log("Graceful shutdown — publishing SYSTEM/OFFLINE before DISCONNECT")
+        with suppress(OSError, MQTTError):
+            publish_log(sock, cfg, cfg["offline_payload"], args.timeout)
         with suppress(OSError):
             send_packet(sock, 0xE0, b"", args.timeout)  # DISCONNECT
 
 
 def run_replay(args, contract, stack):
+    cfg = build_contract_config(contract)
     entries = json.loads(Path(args.replay).read_text(encoding="utf-8"))
     if not isinstance(entries, list):
         raise ValueError("Replay file must be a JSON list of {topic, payload} entries")
@@ -230,44 +322,53 @@ def run_replay(args, contract, stack):
     sock = connect_broker(stack, args.host, args.port, client_id, args.timeout)
     log(f"replaying {len(entries)} messages as {client_id!r}")
     for index, item in enumerate(entries, 1):
-        topic = item["topic"]
-        payload = str(item["payload"]).encode("utf-8")
+        topic = item.get("topic", cfg["logs_topic"])
+        raw_payload = item["payload"]
+        payload = (
+            encode_json(raw_payload)
+            if isinstance(raw_payload, (dict, list))
+            else str(raw_payload).encode("utf-8")
+        )
         retain = bool(item.get("retain", False))
         delay = item.get("delay_ms", args.delay_ms) / 1000.0
         if delay:
             time.sleep(delay)
         publish(sock, topic, payload, retain, args.timeout)
-        log(f"{index}/{len(entries)} {topic} {payload.decode('utf-8', 'replace')!r}"
-            f" (retain={retain})")
+        log(
+            f"{index}/{len(entries)} {topic} {payload.decode('utf-8', 'replace')!r}"
+            f" (retain={retain})"
+        )
     with suppress(OSError):
         send_packet(sock, 0xE0, b"", args.timeout)  # DISCONNECT
     log("replay finished")
-
-
-def port_number(value):
-    number = int(value)
-    if not 1 <= number <= 65535:
-        raise argparse.ArgumentTypeError("port must be between 1 and 65535")
-    return number
-
-
-def timeout_seconds(value):
-    number = float(value)
-    if not 0 < number < float("inf"):
-        raise argparse.ArgumentTypeError("timeout must be a positive finite number")
-    return number
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="127.0.0.1", help="broker address (default: 127.0.0.1)")
     parser.add_argument("--port", type=port_number, default=1883)
-    parser.add_argument("--client-id", default="FakeESP32_Test",
-                        help="device client id (default: FakeESP32_Test, never ESP32_SmartHome_Core)")
-    parser.add_argument("--timeout", type=timeout_seconds, default=5.0, help="seconds per packet (default: 5)")
-    parser.add_argument("--replay", type=Path, help="JSON trace file to replay instead of running live")
-    parser.add_argument("--delay-ms", type=int, default=250,
-                        help="default pacing between replayed messages in ms (default: 250)")
+    parser.add_argument(
+        "--client-id",
+        default="FakeESP32_Test",
+        help="device client id (default: FakeESP32_Test, never ESP32_SmartHome_Core)",
+    )
+    parser.add_argument(
+        "--timeout", type=timeout_seconds, default=5.0, help="seconds per packet (default: 5)"
+    )
+    parser.add_argument(
+        "--replay", type=Path, help="JSON trace file to replay instead of running live"
+    )
+    parser.add_argument(
+        "--delay-ms",
+        type=int,
+        default=250,
+        help="default pacing between replayed messages in ms (default: 250)",
+    )
+    parser.add_argument(
+        "--simulate-door-jam",
+        action="store_true",
+        help="silently drop DOOR commands without ack to test multi-client 4s Door Jam Watchdog",
+    )
     args = parser.parse_args()
 
     try:
@@ -277,13 +378,16 @@ def main():
                 run_replay(args, contract, stack)
             else:
                 run_device(args, contract, stack)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ShutdownRequested):
         log("interrupted")
         return 0
     except (OSError, MQTTError, ValueError, KeyError, TypeError) as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         if isinstance(exc, ConnectionRefusedError):
-            print("Check that EMQX is running and MQTT TCP port 1883 is published.", file=sys.stderr)
+            print(
+                "Check that EMQX is running and MQTT TCP port 1883 is published.",
+                file=sys.stderr,
+            )
         return 1
     return 0
 
