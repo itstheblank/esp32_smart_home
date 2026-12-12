@@ -16,7 +16,17 @@ function utf8ByteLength(value: string): number {
   if (typeof TextEncoder !== "undefined") {
     return new TextEncoder().encode(value).length;
   }
-  return Buffer.byteLength(value, "utf8");
+  let bytes = 0;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      bytes += 4;
+      i++;
+    } else bytes += 3;
+  }
+  return bytes;
 }
 
 const PlainObjectSchema = z
