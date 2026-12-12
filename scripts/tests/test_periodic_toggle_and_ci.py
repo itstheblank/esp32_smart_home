@@ -84,6 +84,8 @@ class CiAndToolingInvariantTests(unittest.TestCase):
         pnpm_ver = pkg["packageManager"].split("@", 1)[1]
         self.assertIn("pnpm/action-setup", ci_text)
         self.assertIn(f'version: "{pnpm_ver}"', ci_text)
+        self.assertNotIn("node-version: 20", ci_text)
+        self.assertIn("node-version: 22", ci_text)
         self.assertIn("pnpm install --frozen-lockfile", ci_text)
         self.assertNotIn("npm ci", ci_text)
         self.assertIn("checkpoint1", ci_text)
@@ -97,6 +99,8 @@ class CiAndToolingInvariantTests(unittest.TestCase):
         pnpm_ver = pkg["packageManager"].split("@", 1)[1]
         self.assertIn("pnpm/action-setup", cd_text)
         self.assertIn(f'version: "{pnpm_ver}"', cd_text)
+        self.assertNotIn("node-version: 20", cd_text)
+        self.assertIn("node-version: 22", cd_text)
         self.assertIn("pnpm install --frozen-lockfile", cd_text)
         self.assertNotIn("npm ci", cd_text)
 
