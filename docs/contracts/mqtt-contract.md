@@ -43,12 +43,12 @@ Every command published to `smarthome/cmd` follows this general schema:
 | `data` | object | No | Optional contextual parameters (`{}` by default) |
 
 #### Error Handling
-If a command contains invalid JSON, an unknown `device` or `id`, or an unsupported `action`:
+If a command contains invalid JSON, missing required fields, an unknown `device` or `id`, or an unsupported `action`:
 - The command is rejected and device state remains unchanged.
 - A failure log is published to `smarthome/logs` with `"success": false`:
-  ```json
-  {"device":"<device>","id":<id>,"action":"<action>","success":false,"data":{}}
-  ```
+  - Invalid JSON: `{"device":"UNKNOWN","id":0,"action":"INVALID_JSON","success":false,"data":{}}`
+  - Missing `device` or `action`: `{"device":"<device|UNKNOWN>","id":<id|0>,"action":"<action|MISSING_FIELD>","success":false,"data":{}}`
+  - Unknown device/id or unsupported action: `{"device":"<device>","id":<id>,"action":"<action>","success":false,"data":{}}`
 
 ### 2.2 Examples
 
@@ -106,13 +106,15 @@ Every message published to `smarthome/logs` follows this general schema:
 
 #### The `data` Field
 The `data` object provides structured context when an event requires extra parameters:
-- For devices with structured event data (such as RFID readers mirroring `RfidReaderEventData`), `data` includes relevant fields such as:
+- For RFID readers (`RFID_READER` / `RFID_TAG_DETECTED`, mirroring `RfidReaderEventData` in `src/devices/sensors/rfid_reader_events.h` and `LogService::logRfid` in `src/core/log_service.cpp`):
   ```json
   "data": {
-    "tagId": "<hex-string>",
-    "tagLen": <integer>
+    "tagId": "<uppercase-hex-string>",
+    "tagLen": <byte-count>
   }
   ```
+  - `tagLen` is the **UID length in bytes** (`1..8`, e.g., `4` for a 4-byte MIFARE Classic UID or `7` for a 7-byte NTAG/Ultralight UID).
+  - `tagId` is the uppercase hexadecimal representation without spaces or separators (`2..16` hex characters, `tagId.length === tagLen * 2`, matching `^[0-9A-F]{2,16}$`).
 - For actions/events without extra metadata, `data` is an empty object: `{}`.
 
 ---
@@ -130,7 +132,7 @@ The `data` object provides structured context when an event requires extra param
 }
 ```
 
-#### Event Log with Context Data (RFID Reader)
+#### Event Log with Context Data (RFID Reader — 4-byte UID)
 ```json
 {
   "device": "RFID_READER",
@@ -138,8 +140,8 @@ The `data` object provides structured context when an event requires extra param
   "action": "RFID_TAG_DETECTED",
   "success": true,
   "data": {
-    "tagId": "12345678",
-    "tagLen": 8
+    "tagId": "C44E0307",
+    "tagLen": 4
   }
 }
 ```
@@ -147,8 +149,9 @@ The `data` object provides structured context when an event requires extra param
 ---
 
 ### 3.3 Buffer and Serialization Constraints
-- Maximum JSON payload size is **192 bytes**.
-- Payloads are serialized using static stack buffers to avoid heap fragmentation.
+- Maximum incoming command payload (`smarthome/cmd`) buffer on ESP32 is **160 bytes**.
+- Maximum outgoing log payload (`smarthome/logs`) size is **192 bytes**.
+- Payloads are serialized using static stack buffers to avoid heap fragmentation on ESP32.
 
 ---
 
@@ -164,9 +167,10 @@ The mobile app (`mobile/mobile_app/`) talks to the ESP32 only through this contr
 Mapping rules used by the app:
 - `SYSTEM` `ONLINE` / `OFFLINE` (LWT) → ESP32 online flag. Because `ONLINE` is not retained, any `LIGHT`/`DOOR`/`MOTION_SENSOR`/`RFID_READER` log also marks the ESP32 online.
 - `LIGHT` `ON`/`OFF` → light state; `DOOR` `OPEN`/`CLOSE` → door state `OPEN`/`CLOSED`.
-- `success: false` on `LIGHT`/`DOOR` → app rolls the pending command back to the last confirmed state.
+- `success: false` on `LIGHT`/`DOOR` → app rolls the pending command back to the last confirmed state (never clearing a physical `JAMMED` door state implicitly).
 - `MOTION_SENSOR` `MOTION_DETECTED`/`MOTION_CLEAR` → motion `DETECTED`/`CLEAR`.
-- `RFID_READER` `RFID_TAG_DETECTED` → access event with `uid = data.tagId`, `GRANTED` if `success` else `DENIED`.
+- `RFID_READER` `RFID_TAG_DETECTED` → access event with `uid = data.tagId` (`2..16` hex chars uppercase, matching `tagLen` bytes if provided), `GRANTED` if `success` else `DENIED`.
+- Validation SSOT in mobile monorepo: `@repo/validators` (`mobile/packages/validators/src/mqtt.validator.ts`), consumed by `mqttLogAdapter.ts`.
 - The app connects over MQTT WebSocket (`ws://<broker>:8083/mqtt`), exposed by `docker-compose.yml`.
 
 Machine-readable summary for tests/CI: `docs/contracts/mqtt-contract.json` (version `2.0.0`).

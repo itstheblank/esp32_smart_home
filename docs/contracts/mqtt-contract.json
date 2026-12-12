@@ -19,6 +19,7 @@
       "direction": "app_to_esp32",
       "retain": false,
       "format": "json",
+      "maxPayloadBytes": 160,
       "schema": { "device": "string", "id": "integer", "action": "string", "data": "object" },
       "commands": {
         "LIGHT": ["ON", "OFF"],
@@ -37,7 +38,15 @@
         "DOOR": ["OPEN", "CLOSE"],
         "MOTION_SENSOR": ["MOTION_DETECTED", "MOTION_CLEAR"],
         "RFID_READER": ["RFID_TAG_DETECTED"],
-        "SYSTEM": ["ONLINE", "OFFLINE"]
+        "SYSTEM": ["ONLINE", "OFFLINE"],
+        "UNKNOWN": ["INVALID_JSON", "MISSING_FIELD"]
+      },
+      "rfid": {
+        "tagLenUnit": "bytes",
+        "tagLenMin": 1,
+        "tagLenMax": 8,
+        "tagIdPattern": "^[0-9A-F]{2,16}$",
+        "tagIdHexCharsPerByte": 2
       }
     }
   ]

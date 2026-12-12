@@ -28,7 +28,7 @@ QoS 0, retain `false` cho cả hai. Last Will: log `SYSTEM`/`OFFLINE` trên `sma
 | `src/` | Firmware ESP32 (PlatformIO, Arduino): `core/` (Wi-Fi, MQTT, log, command dispatcher), `devices/` (light, door, motion, rfid), `automation/` (mô hình rule) |
 | `server/` | Web dashboard + rules engine (Python, Paho MQTT), xem [server/README.md](server/README.md) |
 | `mobile/` | **Toàn bộ phần app mobile** (pnpm workspace riêng, tách khỏi phần cứng): `mobile_app/` (app React Native/Expo: dashboard, điều khiển đèn/cửa, radar chuyển động, RFID, nhật ký, cài đặt broker), `packages/` (`contracts`, `validators`, `design-tokens`, config ESLint/TS), `docs/` (hướng dẫn Member 4, TDD, CSV tracker) |
-| `scripts/` | Công cụ Python: `periodic_toggle.py` (gửi lệnh JSON liên tục), `discover_devices.py` (dò thiết bị/cổng 1883 trong LAN), `fake_esp32.py` + `golden_runner.py` (*còn theo contract v1, cần cập nhật*) |
+| `scripts/` | Công cụ Python theo MQTT contract v2.0.0: `mqtt_wire.py` (codec MQTT 3.1.1 dùng chung), `fake_esp32.py`, `golden_runner.py`, `periodic_toggle.py`, `discover_devices.py`, cùng bộ test `scripts/tests/` |
 | `docs/` | [contracts](docs/contracts/) (MQTT, chân pin, rule), [kiến trúc firmware](docs/architecture.md), [quy trình phát triển](docs/development.md), [báo cáo tiến độ](docs/reports/progress-report/) |
 
 ## Chạy hệ thống
@@ -63,9 +63,11 @@ Trong app, vào **Cài đặt** để nhập IP broker (mặc định `192.168.1
 ### 4. Kiểm thử
 
 ```bash
-cd mobile && pnpm test               # vitest: contracts, validators, mobile_app (gồm mqttLogAdapter)
-cd mobile && pnpm validate:contract  # kiểm tra app dùng đúng contract v2, không còn topic v1
-python3 scripts/periodic_toggle.py   # bật/tắt đèn và mở/đóng cửa định kỳ qua smarthome/cmd
+cd mobile && pnpm test                            # vitest: contracts, validators, design-tokens, mobile_app
+cd mobile && pnpm validate:contract               # kiểm tra app dùng đúng contract v2, không còn topic v1
+python -m unittest discover -s scripts/tests -v   # kiểm thử fake_esp32, golden_runner, periodic_toggle & CI
+python scripts/golden_runner.py                   # chạy full battery MQTT v2 qua broker EMQX đang chạy
+python scripts/periodic_toggle.py                 # bật/tắt đèn và mở/đóng cửa định kỳ qua smarthome/cmd
 ```
 
 ## Phần cứng
@@ -101,8 +103,9 @@ Sơ đồ chân đầy đủ: [pin-contract.md](docs/contracts/pin-contract.md).
 - [ ] Automation PIR → bật đèn, tự tắt sau khi hết chuyển động: chưa có rule trong `rules.json` (đã có `MOTION_NO_MOTION_TIMEOUT_MS` trong config). Cũng chưa quyết định cách xử lý khi người dùng tắt đèn tay lúc PIR đang phát hiện chuyển động.
 - [ ] Firmware chưa tự đánh giá thẻ RFID: `RFID_ALLOWED_UIDS` vẫn là UID mẫu, việc cho phép/từ chối đang do rule server quyết định. App tạm coi `success:true` là `GRANTED`.
 - [ ] Bảng rule trong firmware (`src/automation/`) đang trống; rule chạy trên server nên cần server hoạt động.
-- [ ] Màn nhật ký của app mới ghi cảnh báo; chưa ghi các sự kiện đèn/cửa/chuyển động.
-- [ ] Đưa test native firmware (`env:native`) quay lại, cập nhật `fake_esp32.py` / `golden_runner.py` sang contract v2.
+- [x] Màn nhật ký của app ghi nhận đầy đủ sự kiện đèn, cửa, chuyển động PIR, RFID (`GRANTED`/`DENIED`), lệnh gửi/rollback/kẹt chốt và kết nối Broker/ESP32 theo key song ngữ VI/EN (`activityLogMapper.ts` + `CommandOrchestrator`).
+- [x] Cập nhật `fake_esp32.py` / `golden_runner.py` sang contract v2.0.0, thêm bộ test `scripts/tests/` và đồng bộ GitHub Actions CI (`mobile-ci.yml`, `mobile-cd.yml`, `repo-ci.yml`).
+- [ ] Đưa test native firmware (`env:native`) quay lại và bổ sung test cho `server/`.
 - [ ] Hoàn thiện cơ cấu cửa, mô hình nhà, lắp đặt cảm biến; test nguồn/nhiễu 30 phút; sơ đồ đi dây và ảnh cuối.
 - [ ] Checklist nghiệm thu end-to-end, kịch bản demo, đo độ trễ (mục tiêu < 500 ms).
 - [ ] Mở rộng (sau khi phần cốt lõi đạt): lệnh giọng nói, lưu lịch sử sự kiện vào database.
