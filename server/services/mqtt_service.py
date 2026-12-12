@@ -1,4 +1,5 @@
 import json
+import time
 from datetime import datetime
 from typing import Optional, Dict, Any
 
@@ -95,6 +96,7 @@ class MqttService:
 
             entry = {
                 "time": datetime.now().strftime("%H:%M:%S"),
+                "ts_ms": int(time.time() * 1000),
                 "topic": msg.topic,
                 "device": parsed.get("device", ""),
                 "id": parsed.get("id", ""),
