@@ -81,15 +81,15 @@ jobs:
           python-version: "3.12"
 
       - name: Install Server Dependencies
-        run: pip install -r server/requirements.txt
+        run: pip install -r server/requirements.txt -r server/requirements-dev.txt
 
       - name: Byte-Compile Server Modules
         run: python -m compileall -q server
 
-      - name: Run Server Unit Tests (when present)
+      - name: Run Server Tests (pytest, when present)
         run: |
           if [ -d "server/tests" ]; then
-            python -m unittest discover -s server/tests -v
+            python -m pytest server/tests -v
           else
             echo "server/tests not present yet — syntax check passed."
           fi

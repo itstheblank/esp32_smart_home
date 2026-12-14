@@ -25,8 +25,7 @@ EXPOSE 1883 8083 18083
 # entrypoint wrapper) and the auth-aware entrypoint.
 COPY docker/emqx/acl.conf /opt/emqx/etc/acl.conf
 COPY docker/emqx/acl.conf /opt/emqx/etc/acl.conf.template
-COPY docker/emqx/entrypoint.sh /usr/local/bin/smart-home-emqx-entrypoint.sh
-RUN chmod +x /usr/local/bin/smart-home-emqx-entrypoint.sh
+COPY --chmod=0755 docker/emqx/entrypoint.sh /usr/local/bin/smart-home-emqx-entrypoint.sh
 
 # Health check: verify the EMQX node is up and responsive.
 HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=5 \
