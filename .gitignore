@@ -42,6 +42,8 @@ scratch/
 src/config.local.h
 .env
 .env.*
+# ...but the tracked template must stay committable (Phase 5B Task B2).
+!.env.example
 *.env
 *.local
 *.key

@@ -47,6 +47,43 @@ python3 server/main.py --broker 192.168.2.6 --port 1883 --web-port 5000
 Open your browser at:
 **`http://localhost:5000`** (Dashboard) or **`http://localhost:5000/rules`** (Rules Engine)
 
+## Deployment & Security (docker compose, Phase 5B)
+
+The broker ships **secure by default**: `EMQX_AUTH_ENABLED=true` with the
+`hardened` ACL profile. Every client (ESP32, server, mobile) must
+authenticate with its own role credential and can only touch its ACL slice;
+anonymous connections are rejected.
+
+### First-time setup
+
+```bash
+cp .env.example .env          # then fill every password (openssl rand -hex 32)
+./scripts/gen-certs.sh        # local PKI for TLS (broker/server/mobile links)
+docker compose up -d
+```
+
+- `.env` is git-ignored; `.env.example` is the tracked template.
+- `MQTT_PASSWORD` must match `EMQX_SERVER_PASSWORD` (the server connects as
+  the scoped, non-superuser `server` broker role; leave it empty to inherit
+  `EMQX_SERVER_PASSWORD` automatically).
+- The server connects over plaintext `MQTT_PORT=1883` with credentials in
+  this phase; `MQTT_TLS_CA` stays opt-in until TLS is enabled end-to-end
+  (Phase E): a CA file combined with port 1883 would break the connection.
+
+### Classroom / demo legacy mode (escape hatch)
+
+To reproduce the pre-hardening anonymous behaviour for a local demo, set
+**explicitly** in `.env` (never the default):
+
+```bash
+EMQX_SECURITY_PROFILE=legacy
+EMQX_AUTH_ENABLED=false
+EMQX_TLS_ENABLED=false
+```
+
+This renders the legacy allow-all ACL and disables broker authentication.
+Do not use it on any network you do not fully control.
+
 ## Rules Engine
 
 Every incoming MQTT message (log or command) is evaluated against all enabled rules.

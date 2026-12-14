@@ -515,10 +515,9 @@ class TestAclConfStructuralSanity:
         assert "chmod 0644 \"$ACTIVE_ACL\"" in script
         assert "chown emqx:emqx \"$ACTIVE_ACL\"" in script
 
-    def test_compose_defaults_are_backwards_compatible(self):
+    def test_compose_server_auth_env_still_configurable(self):
+        # Task 4 leftovers that Phase B/C may tighten but must keep configurable.
         compose = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-        assert "EMQX_AUTH_ENABLED=${EMQX_AUTH_ENABLED:-false}" in compose
-        assert "EMQX_SECURITY_PROFILE=${EMQX_SECURITY_PROFILE:-legacy}" in compose
         assert "SERVER_AUTH_TOKEN=${SERVER_AUTH_TOKEN:-}" in compose
         assert "CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-*}" in compose
 
@@ -1036,3 +1035,200 @@ class TestComposeConfigValidation:
         assert proc.returncode == 0, (
             f"docker compose config -q failed:\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
         )
+
+
+# ---------------------------------------------------------------------------
+# Phase 5B — Task B1: de-superuser the server bootstrap role (E8)
+# ---------------------------------------------------------------------------
+
+
+class TestPhaseBEmqxSuperuserScoping:
+    """Task B1: the `server` bootstrap user must NOT be an EMQX superuser.
+
+    The scoped ACL already grants `server` full `smarthome/#` access; a
+    superuser bypasses ACL evaluation entirely, which is unjustified for the
+    web service account.
+    """
+
+    def test_entrypoint_bootstrap_server_is_not_superuser(self):
+        script = ENTRYPOINT_FILE.read_text(encoding="utf-8")
+        assert 'bootstrap_line "server" "$EMQX_SERVER_PASSWORD" "false"' in script, (
+            "the server role must be bootstrapped with is_superuser=false"
+        )
+
+    def test_entrypoint_bootstrap_declares_no_superuser_rows(self):
+        script = ENTRYPOINT_FILE.read_text(encoding="utf-8")
+        bootstrap_calls = [
+            line.strip()
+            for line in script.splitlines()
+            if line.strip().startswith("bootstrap_line ")
+        ]
+        assert len(bootstrap_calls) == 3, "expected exactly three bootstrap rows (esp32, server, mobile)"
+        for line in bootstrap_calls:
+            assert line.endswith('"false"'), (
+                f"no bootstrap user may be a superuser, found: {line}"
+            )
+
+    def test_bootstrap_csv_marks_every_role_non_superuser(self, tmp_path):
+        # Functional: run the real entrypoint with auth enabled (stock exec
+        # stubbed) and inspect the generated hashed bootstrap CSV.
+        etc = tmp_path / "etc"
+        (etc / "certs").mkdir(parents=True)
+        shutil.copy2(ACL_FILE, etc / "acl.conf.template")
+        (etc / "emqx.conf").write_text("## test emqx.conf\n", encoding="utf-8")
+
+        script = ENTRYPOINT_FILE.read_text(encoding="utf-8")
+        assert STOCK_ENTRYPOINT_LINE in script
+        stubbed = script.replace(STOCK_ENTRYPOINT_LINE, 'echo "STOCK_ENTRYPOINT_STUB $@"')
+        stub = tmp_path / "entrypoint-stubbed.sh"
+        stub.write_text(stubbed, encoding="utf-8")
+        stub.chmod(0o755)
+
+        env = dict(os.environ)
+        env["EMQX_ETC_DIR"] = str(etc)
+        env["EMQX_TLS_ENABLED"] = "false"
+        env["EMQX_AUTH_ENABLED"] = "true"
+        env["EMQX_ESP32_PASSWORD"] = "test-esp32-pass"
+        env["EMQX_SERVER_PASSWORD"] = "test-server-pass"
+        env["EMQX_MOBILE_PASSWORD"] = "test-mobile-pass"
+        env.pop("EMQX_SECURITY_PROFILE", None)
+        proc = subprocess.run(
+            ["sh", str(stub), "emqx", "foreground"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=120,
+        )
+        assert proc.returncode == 0, f"entrypoint failed:\n{proc.stderr}"
+
+        bootstrap = etc / "emqx-auth-bootstrap.csv"
+        assert bootstrap.is_file(), "auth=true must generate the hashed bootstrap CSV"
+        rows = [
+            line.split(",")
+            for line in bootstrap.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        assert rows[0] == ["user_id", "password_hash", "salt", "is_superuser"]
+        users = {row[0]: row for row in rows[1:]}
+        assert set(users) == {"esp32", "server", "mobile"}
+        for user, row in users.items():
+            assert row[3] == "false", f"bootstrap user {user!r} must have is_superuser=false"
+        # Hashed rows only: no plaintext password may reach disk.
+        csv_text = bootstrap.read_text(encoding="utf-8")
+        for plaintext in ("test-esp32-pass", "test-server-pass", "test-mobile-pass"):
+            assert plaintext not in csv_text
+
+
+# ---------------------------------------------------------------------------
+# Phase 5B — Task B2: secure compose defaults + .env.example + legacy hatch
+# ---------------------------------------------------------------------------
+
+
+class TestPhaseBComposeSecureDefaults:
+    """Task B2: secure-by-default compose, .env.example, documented escape hatch."""
+
+    ENV_EXAMPLE_FILE = REPO_ROOT / ".env.example"
+    SERVER_README = REPO_ROOT / "server" / "README.md"
+    DEVELOPMENT_DOCS = REPO_ROOT / "docs" / "development.md"
+
+    REQUIRED_ENV_KEYS = (
+        "EMQX_ESP32_PASSWORD",
+        "EMQX_SERVER_PASSWORD",
+        "EMQX_MOBILE_PASSWORD",
+        "SERVER_AUTH_TOKEN",
+        "MQTT_PASSWORD",
+        "CORS_ALLOWED_ORIGINS",
+    )
+
+    # -- compose defaults ---------------------------------------------------
+
+    def test_compose_defaults_to_hardened_profile_and_auth(self):
+        compose = COMPOSE_FILE.read_text(encoding="utf-8")
+        assert "EMQX_SECURITY_PROFILE=${EMQX_SECURITY_PROFILE:-hardened}" in compose
+        assert "EMQX_AUTH_ENABLED=${EMQX_AUTH_ENABLED:-true}" in compose
+        # The legacy defaults must be gone, not merely shadowed.
+        assert "EMQX_AUTH_ENABLED=${EMQX_AUTH_ENABLED:-false}" not in compose
+        assert "EMQX_SECURITY_PROFILE=${EMQX_SECURITY_PROFILE:-legacy}" not in compose
+
+    def test_compose_wires_server_mqtt_credentials(self):
+        compose = COMPOSE_FILE.read_text(encoding="utf-8")
+        assert "MQTT_USERNAME=${MQTT_USERNAME:-server}" in compose, (
+            "the server container must default to the scoped 'server' broker role"
+        )
+        assert "MQTT_PASSWORD=${MQTT_PASSWORD:-${EMQX_SERVER_PASSWORD:-}}" in compose, (
+            "the server container must inherit EMQX_SERVER_PASSWORD unless overridden"
+        )
+
+    def test_compose_keeps_mqtt_tls_ca_opt_in_until_phase_e(self):
+        # MQTT_TLS_CA must stay opt-in: mqtt_service.tls_set() with a CA while
+        # MQTT_PORT=1883 + EMQX_TLS_ENABLED=false (Phase B defaults) would send
+        # a TLS handshake to a plaintext listener and permanently break the
+        # server's broker connection. Phase E1 flips 8883 + TLS + CA together.
+        compose = COMPOSE_FILE.read_text(encoding="utf-8")
+        assert "MQTT_TLS_CA=${MQTT_TLS_CA:-}" in compose
+        assert "/run/certs/ca.crt" not in compose, (
+            "no CA mount into the server container until Phase E1 enables 8883"
+        )
+
+    # -- .env.example ---------------------------------------------------------
+
+    def test_env_example_exists_with_required_keys(self):
+        assert self.ENV_EXAMPLE_FILE.is_file(), ".env.example must exist at repo root"
+        text = self.ENV_EXAMPLE_FILE.read_text(encoding="utf-8")
+        for key in self.REQUIRED_ENV_KEYS:
+            assert re.search(rf"^{key}=", text, re.MULTILINE), (
+                f".env.example must define {key}"
+            )
+
+    def test_env_example_carries_generation_hints(self):
+        text = self.ENV_EXAMPLE_FILE.read_text(encoding="utf-8")
+        assert "openssl rand -hex 32" in text, "must hint how to generate secrets"
+        assert "EMQX_SERVER_PASSWORD" in text and "MQTT_PASSWORD" in text
+        assert re.search(r"MQTT_PASSWORD", text) and re.search(
+            r"match", text, re.IGNORECASE
+        ), "MQTT_PASSWORD must be documented as matching EMQX_SERVER_PASSWORD"
+        assert "gen-certs.sh" in text, "must point at scripts/gen-certs.sh for PKI"
+
+    def test_env_example_contains_no_real_secrets(self):
+        # Every secret value must be an empty placeholder — examples never
+        # carry credentials, and no test-generated password may leak in.
+        text = self.ENV_EXAMPLE_FILE.read_text(encoding="utf-8")
+        for key in ("EMQX_ESP32_PASSWORD", "EMQX_SERVER_PASSWORD", "EMQX_MOBILE_PASSWORD",
+                    "SERVER_AUTH_TOKEN", "MQTT_PASSWORD"):
+            match = re.search(rf"^{key}=(.*)$", text, re.MULTILINE)
+            assert match is not None, f"{key} missing from .env.example"
+            assert match.group(1).strip() == "", f"{key} must be an empty placeholder"
+
+    def test_env_ignored_but_env_example_tracked(self):
+        # Ground truth via git check-ignore (same pattern as the certs/ tests).
+        def ignored(rel):
+            return subprocess.run(
+                ["git", "check-ignore", "-q", rel],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                timeout=30,
+            ).returncode == 0
+
+        assert ignored(".env"), ".env must stay git-ignored"
+        assert not ignored(".env.example"), ".env.example must be tracked (un-ignore it in .gitignore)"
+
+    # -- documented legacy escape hatch ----------------------------------------
+
+    @pytest.mark.parametrize(
+        "path", ["server/README.md", "docs/development.md"], ids=["server-readme", "dev-docs"]
+    )
+    def test_docs_document_legacy_escape_hatch(self, path):
+        text = (REPO_ROOT / path).read_text(encoding="utf-8")
+        assert "EMQX_SECURITY_PROFILE=legacy" in text, (
+            f"{path} must document the classroom legacy profile escape hatch"
+        )
+        assert "EMQX_AUTH_ENABLED=false" in text, (
+            f"{path} must document disabling EMQX auth for the legacy profile"
+        )
+
+    def test_docs_document_env_and_certs_bootstrap(self):
+        for path in (self.SERVER_README, self.DEVELOPMENT_DOCS):
+            text = path.read_text(encoding="utf-8")
+            assert ".env.example" in text, f"{path} must reference .env.example"
+            assert "gen-certs.sh" in text, f"{path} must reference scripts/gen-certs.sh"

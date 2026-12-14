@@ -149,7 +149,10 @@ if [ "$AUTH_ENABLED" = "true" ]; then
     {
         echo "user_id,password_hash,salt,is_superuser"
         bootstrap_line "esp32" "$EMQX_ESP32_PASSWORD" "false"
-        bootstrap_line "server" "$EMQX_SERVER_PASSWORD" "true"
+        # Phase 5B Task B1: never bootstrap any role as superuser — the scoped
+        # ACL already grants `server` full `smarthome/#` and a superuser would
+        # bypass ACL evaluation entirely (E8).
+        bootstrap_line "server" "$EMQX_SERVER_PASSWORD" "false"
         bootstrap_line "mobile" "$EMQX_MOBILE_PASSWORD" "false"
     } > "$BOOTSTRAP_CSV"
 

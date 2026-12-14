@@ -53,6 +53,38 @@ Thường chỉ cần board ở bước 1 và 5. JTAG/ESP-Prog là lựa chọn 
 - GitHub Actions: mỗi push chạy `pio run` (build firmware) + `pio test -e native` — không ai phá build mà không biết, không cần board.
 - DevKit ESP32 rẻ (~5$) làm board dự phòng: firmware nguyên, chỉ khác số chân trong config; không ai phải chờ wt32-eth01 luân chuyển. Lưu ý wt32-eth01 không có USB, cần adapter USB-TTL; DevKit cắm thẳng.
 
+## 6. Chạy docker compose an toàn (Phase 5B)
+
+Từ Phase 5B, broker EMQX mặc định **bật xác thực + profile hardened**: không còn
+kết nối nặc danh, mỗi thành phần (ESP32 / server / mobile) dùng mật khẩu role
+riêng và chỉ đụng đúng slice ACL của mình.
+
+- Tạo `.env` từ `.env.example` (`cp .env.example .env`), sinh mật khẩu bằng
+  `openssl rand -hex 32`; `.env` đã được git-ignore, `.env.example` là template
+  được commit.
+- Chạy `./scripts/gen-certs.sh` **trước** lần `docker compose up` đầu tiên để
+  có PKI nội bộ (TLS broker/server/mobile).
+- Server web kết nối EMQX bằng role `server` (không phải superuser);
+  `MQTT_PASSWORD` phải khớp `EMQX_SERVER_PASSWORD` (hoặc để trống để tự kế thừa).
+- Lưu ý TLS: ở giai đoạn này server vẫn chạy plaintext `MQTT_PORT=1883` có
+  mật khẩu; `MQTT_TLS_CA` để trống cho tới khi Phase E bật đồng thời
+  `8883` + `EMQX_TLS_ENABLED=true` — bật CA khi cổng còn 1883 sẽ làm server
+  không kết nối nổi broker.
+
+### Chế độ legacy cho lớp học / demo (escape hatch)
+
+Muốn quay lại hành vi nặc danh như trước khi harden, phải khai báo **tường minh**
+trong `.env` (không bao giờ là mặc định):
+
+```bash
+EMQX_SECURITY_PROFILE=legacy
+EMQX_AUTH_ENABLED=false
+EMQX_TLS_ENABLED=false
+```
+
+Khi đó ACL allow-all kiểu legacy được render và broker không xác thực — chỉ dùng
+trong mạng lab mà bạn toàn quyền kiểm soát.
+
 ## Tham khảo
 
 [architecture.md](architecture.md) · [Contract MQTT v1.0.0](contracts/mqtt-contract.md) · [PubSubClient 2.8](https://pubsubclient.knolleary.net/api)
