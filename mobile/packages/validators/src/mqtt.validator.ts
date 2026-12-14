@@ -107,6 +107,10 @@ export const RfidLogDataSchema = z
       .min(ASYNC_CONFIG.RFID_TAG_LEN_MIN)
       .max(ASYNC_CONFIG.RFID_TAG_LEN_MAX)
       .optional(),
+    reason: z
+      .string()
+      .min(1, "reason must be a non-empty denial reason string")
+      .optional(),
   })
   .refine(
     (val) => val.tagLen === undefined || val.tagId.length === val.tagLen * 2,
@@ -211,6 +215,10 @@ export const RfidTagDataSchema = z.object({
     .int()
     .positive()
     .max(8, "tagLen không được vượt quá 8 bytes UID"),
+  reason: z
+    .string()
+    .min(1, "reason phải là chuỗi lý do từ chối không rỗng")
+    .optional(),
 });
 export type RfidTagData = z.infer<typeof RfidTagDataSchema>;
 

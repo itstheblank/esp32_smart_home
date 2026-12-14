@@ -56,6 +56,9 @@ describe("Contracts SSOT Validation (MQTT v2.0.0)", () => {
     expect(logsTopic.rfid.tagLenUnit).toBe("bytes");
     expect(logsTopic.rfid.tagLenMin).toBe(ASYNC_CONFIG.RFID_TAG_LEN_MIN);
     expect(logsTopic.rfid.tagLenMax).toBe(ASYNC_CONFIG.RFID_TAG_LEN_MAX);
+    // 4-way parity: optional firmware denial reason on DENIED RFID logs
+    // (mirrors RfidTagData.reason / RfidLogDataSchema.reason).
+    expect(logsTopic.rfidDataSchema.reason).toBeDefined();
   });
 
   it("[Contract][Vocabulary] enforces DOOR command CLOSE vs state CLOSED and LIGHT ON/OFF", () => {

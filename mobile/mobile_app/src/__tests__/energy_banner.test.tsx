@@ -6,6 +6,7 @@ import { I18nProvider } from '../context/I18nContext';
 import { PreferencesProvider } from '../context/PreferencesContext';
 import { FeedbackProvider } from '../context/FeedbackContext';
 import { MqttProvider } from '../context/MqttContext';
+import { ServerApiProvider } from '../context/ServerApiContext';
 import { DeviceProvider } from '../context/DeviceContext';
 import { LogProvider } from '../context/LogContext';
 import { EnergyBanner } from '../components/cards/EnergyBanner';
@@ -26,7 +27,9 @@ function TestWrapper({
           <FeedbackProvider>
             <LogProvider>
               <MqttProvider>
-                <DeviceProvider>{children}</DeviceProvider>
+                <ServerApiProvider>
+                  <DeviceProvider>{children}</DeviceProvider>
+                </ServerApiProvider>
               </MqttProvider>
             </LogProvider>
           </FeedbackProvider>

@@ -10,6 +10,7 @@ import {
 } from '@repo/contracts';
 import { parseMqttCommandPayload, RfidLogDataSchema } from '@repo/validators';
 import { parseLogPayload } from './mqttLogAdapter';
+import { ServerApiClient, ServerApiError } from './serverApiClient';
 
 export interface RawServerLogEntry {
   topic?: unknown;
@@ -160,42 +161,43 @@ export function deriveColdJoinSnapshot(
 }
 
 export interface FetchColdJoinOptions {
-  serverPort?: number;
-  timeoutMs?: number;
-  fetchImpl?: typeof fetch;
+  /**
+   * Phase 5F (Task F3): shared production client (Bearer auth + timeout). It is
+   * the ONLY transport: hydration never downgrades to an unauthenticated raw
+   * `fetch`, and when no client is available the hydrator simply returns null.
+   */
+  client?: ServerApiClient;
+  /**
+   * Phase 5F: invoked when the server answers HTTP 401 so the caller can
+   * surface an explicit "auth required" state instead of silently-empty data.
+   */
+  onAuthRequired?: () => void;
 }
 
 /**
  * Optional, fail-open Cold-Join snapshot fetcher for 2nd+ Mobile users joining after
- * ESP32 is already online (Decision 1A). Never throws and times out cleanly in <= 2s.
+ * ESP32 is already online (Decision 1A). Never throws and is bounded by the client
+ * timeout; when no `client` is available it returns null instead of falling back to
+ * an unauthenticated raw `fetch`.
+ *
+ * Phase 5F: the request carries the Bearer token and the client timeout; transient
+ * network errors still fail open, but HTTP 401 triggers `onAuthRequired` (explicit
+ * auth state).
  */
 export async function fetchServerColdJoinSnapshot(
-  brokerHost: string,
   options: FetchColdJoinOptions = {}
 ): Promise<ColdJoinSnapshot | null> {
-  const host = brokerHost.trim();
-  const fetchFn = options.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
-  if (!host || !fetchFn) return null;
-
-  const port = options.serverPort ?? 5000;
-  const timeoutMs = options.timeoutMs ?? 2000;
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  if (!options.client) return null;
 
   try {
-    const response = await fetchFn(`http://${host}:${port}/api/logs`, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      signal: controller?.signal,
+    const entries = await options.client.fetchLogs({
+      limit: ASYNC_CONFIG.RING_BUFFER_MAX_SIZE,
     });
-    if (!response || !response.ok) return null;
-    const data = await response.json();
-    return deriveColdJoinSnapshot(data);
-  } catch {
-    return null;
-  } finally {
-    if (timer !== null) {
-      clearTimeout(timer);
+    return deriveColdJoinSnapshot(entries);
+  } catch (error) {
+    if (error instanceof ServerApiError && error.status === 401) {
+      options.onAuthRequired?.();
     }
+    return null;
   }
 }

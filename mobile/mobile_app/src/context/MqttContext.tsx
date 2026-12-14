@@ -19,6 +19,10 @@ import {
   sanitizeBrokerConfig,
   type PersistedBrokerConfig,
 } from '../services/appStorage';
+import {
+  buildMqttConnectOptions,
+  resolveMqttCredentials,
+} from '../services/mqttConnectOptions';
 import { useI18n } from './I18nContext';
 
 // Ensure safe environment before Paho initialization
@@ -26,13 +30,14 @@ installMqttPolyfill();
 
 export type BrokerConfig = PersistedBrokerConfig;
 
+// Phase 5F (Task F2): WSS is the secure default — EMQX listener wss://<host>:8084/mqtt.
 export const DEFAULT_BROKER_CONFIG: BrokerConfig = {
   host: '192.168.137.1',
-  port: 8083,
+  port: 8084,
   path: '/mqtt',
   clientId: generateEphemeralClientId(Platform.OS),
   keepAlive: 30,
-  useSsl: false,
+  useSsl: true,
 };
 
 export interface MqttContextValue {
@@ -130,7 +135,7 @@ export const MqttProvider: React.FC<{
 
   const hasConnectedOnceRef = useRef(false);
   const backgroundedAtRef = useRef<number | null>(null);
-  const connectInternalRef = useRef<(targetConfig: BrokerConfig) => void>(() => {});
+  const connectInternalRef = useRef<(targetConfig: BrokerConfig) => Promise<void>>(async () => {});
 
   const recordError = useCallback((diag: MqttDiagnosticError) => {
     setLastDiagnosticError(diag);
@@ -158,7 +163,7 @@ export const MqttProvider: React.FC<{
   );
 
   const connectInternal = useCallback(
-    (targetConfig: BrokerConfig) => {
+    async (targetConfig: BrokerConfig) => {
       // Tear down any previous socket BEFORE creating a fresh one (M-01 zombie socket guard)
       const prevClient = clientRef.current;
       clientRef.current = null;
@@ -193,6 +198,13 @@ export const MqttProvider: React.FC<{
         setStatus('CONNECTING');
         setLastError(null);
 
+        // Phase 5F (Task F2): resolve MQTT credentials from SecureStore at connect time.
+        // Fail-closed: if the SecureStore read throws, resolveMqttCredentials throws a
+        // fixed-message error (never echoing secrets) which the catch below turns into
+        // a surfaced connection error state + scheduled retry instead of an anonymous connect.
+        const credentials = await resolveMqttCredentials(targetConfig);
+        if (!sessionGuardRef.current.isCurrent(gen)) return;
+
         const client = new Paho.Client(
           targetConfig.host,
           targetConfig.port,
@@ -222,10 +234,7 @@ export const MqttProvider: React.FC<{
         };
 
         client.connect({
-          useSSL: targetConfig.useSsl,
-          keepAliveInterval: targetConfig.keepAlive,
-          cleanSession: true,
-          timeout: 10,
+          ...buildMqttConnectOptions(targetConfig, credentials),
           onSuccess: () => {
             if (!sessionGuardRef.current.isCurrent(gen)) {
               safeTeardownPahoClient(client);
@@ -380,7 +389,7 @@ export const MqttProvider: React.FC<{
   // Auto-connect ONCE broker config has hydrated from storage
   useEffect(() => {
     if (!autoConnect || !configHydrated) return;
-    connectInternalRef.current(configRef.current);
+    void connectInternalRef.current(configRef.current);
   }, [autoConnect, configHydrated]);
 
   // OS Network (Web online/offline + visibilitychange) & Native AppState (background/foreground)
@@ -392,7 +401,7 @@ export const MqttProvider: React.FC<{
       if (!alive || forceStaleCheck) {
         reconnectSchedulerRef.current.reset();
         setReconnectAttempt(0);
-        connectInternalRef.current(configRef.current);
+        void connectInternalRef.current(configRef.current);
       }
     };
 

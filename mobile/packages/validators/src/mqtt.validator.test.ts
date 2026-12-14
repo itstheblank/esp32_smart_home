@@ -283,6 +283,65 @@ describe("MQTT Validators v2.0.0 — Wire Boundary & Fail-Closed SSOT", () => {
     ).toBe(false);
   });
 
+  it("[Wire][RFID] preserves the optional reason field on DENIED RFID data (4-way contract parity)", () => {
+    // Firmware replay-window denial: logRfid(..., false, "REPLAY_WINDOW")
+    const replayData = {
+      tagId: "DEADBEEF",
+      tagLen: 4,
+      result: "DENIED",
+      reason: "REPLAY_WINDOW",
+    };
+
+    const logData = RfidLogDataSchema.safeParse(replayData);
+    expect(logData.success).toBe(true);
+    if (logData.success) expect(logData.data.reason).toBe("REPLAY_WINDOW");
+
+    const tagData = RfidTagDataSchema.safeParse({
+      tagId: "DEADBEEF",
+      tagLen: 8,
+      result: "DENIED",
+      reason: "REPLAY_WINDOW",
+    });
+    expect(tagData.success).toBe(true);
+
+    // The full smarthome/logs envelope with a REPLAY_WINDOW denial payload
+    // parses cleanly and keeps data.reason intact.
+    const raw = JSON.stringify({
+      device: "RFID_READER",
+      id: 1,
+      action: "RFID_TAG_DETECTED",
+      success: false,
+      data: { tagId: "C44E0307", tagLen: 4, result: "DENIED", reason: "REPLAY_WINDOW" },
+    });
+    const log = parseMqttLogPayload(raw);
+    expect(log.success).toBe(true);
+    expect(log.data?.data).toMatchObject({
+      result: "DENIED",
+      reason: "REPLAY_WINDOW",
+    });
+  });
+
+  it("[Wire][RFID] reason stays optional and rejects empty or non-string values", () => {
+    expect(
+      RfidLogDataSchema.safeParse({ tagId: "DEADBEEF", tagLen: 4 }).success,
+    ).toBe(true);
+    expect(
+      RfidLogDataSchema.safeParse({ tagId: "DEADBEEF", tagLen: 4, reason: "" })
+        .success,
+    ).toBe(false);
+    expect(
+      RfidLogDataSchema.safeParse({
+        tagId: "DEADBEEF",
+        tagLen: 4,
+        reason: 42,
+      }).success,
+    ).toBe(false);
+    expect(
+      RfidTagDataSchema.safeParse({ tagId: "DEADBEEF", tagLen: 8, reason: "" })
+        .success,
+    ).toBe(false);
+  });
+
   it("should enforce rfidDataSchema tagLen max 8 (contract v2.0.0)", () => {
     expect(
       RfidTagDataSchema.safeParse({ tagId: "A1B2C3D4", tagLen: 8 }).success,

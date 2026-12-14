@@ -14,9 +14,11 @@ import {
 // Context Providers
 import { ThemeProvider, useTheme } from './context/ThemeContext';
 import { I18nProvider, useI18n } from './context/I18nContext';
+import { AuthProvider, useAuth } from './context/AuthContext';
 import { PreferencesProvider } from './context/PreferencesContext';
 import { FeedbackProvider, useFeedback } from './context/FeedbackContext';
 import { MqttProvider } from './context/MqttContext';
+import { ServerApiProvider } from './context/ServerApiContext';
 import { DeviceProvider } from './context/DeviceContext';
 import { LogProvider } from './context/LogContext';
 
@@ -28,8 +30,9 @@ import {
   readUnlockedStateSync,
   saveTab,
   saveUnlockedState,
+  migrateSecretsToSecureStorage,
 } from './services/appStorage';
-import { SplashScreen } from './screens/SplashScreen';
+import { SplashScreen, type SplashMode } from './screens/SplashScreen';
 import { DashboardScreen } from './screens/DashboardScreen';
 import { ActivityLogScreen } from './screens/ActivityLogScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
@@ -44,6 +47,14 @@ function MainApp() {
   const unlockDirtyRef = useRef(false);
   const tabDirtyRef = useRef(false);
 
+  // Phase 5G: the persisted `APP_IS_UNLOCKED` boolean no longer bypasses the
+  // auth gate — every cold start re-passes the SplashScreen (PIN enrolment or
+  // biometric/PIN verification) before the dashboard renders.
+  const { authReady, hasPin } = useAuth();
+  const [entryVerified, setEntryVerified] = useState(false);
+  const persistedUnlockedRef = useRef(readUnlockedStateSync());
+  const awaitingAuthBootstrap = !authReady && isUnlocked && persistedUnlockedRef.current;
+
   const { isDarkMode, theme } = useTheme();
   const { t } = useI18n();
   const { activeToast, dismissToast, triggerFeedback } = useFeedback();
@@ -51,6 +62,8 @@ function MainApp() {
   // Async restore for Native and Web fallback (dirty-guarded against early user taps — M-08)
   useEffect(() => {
     let active = true;
+    // Phase 5F (Task F1): one-time idempotent legacy secret migration on boot.
+    void migrateSecretsToSecureStorage();
     loadUnlockedState().then((saved) => {
       if (active && !unlockDirtyRef.current && saved !== null) {
         setIsUnlocked(saved);
@@ -73,6 +86,15 @@ function MainApp() {
     void saveUnlockedState(true);
   };
 
+  // Called by SplashScreen after PIN enrolment (first run) or biometric/PIN
+  // verification (subsequent entries) succeeded.
+  const handleEntryUnlocked = () => {
+    setEntryVerified(true);
+    if (!isUnlocked) {
+      handleUnlock();
+    }
+  };
+
   const handleLock = () => {
     unlockDirtyRef.current = true;
     triggerFeedback('ui_selection');
@@ -89,8 +111,9 @@ function MainApp() {
     void saveTab(tab);
   };
 
-  if (!isUnlocked) {
-    return <SplashScreen onUnlock={handleUnlock} />;
+  if (!isUnlocked || awaitingAuthBootstrap || !entryVerified) {
+    const splashMode: SplashMode = !authReady ? 'enter' : hasPin ? 'verify' : 'enroll';
+    return <SplashScreen mode={splashMode} disabled={!authReady} onUnlock={handleEntryUnlocked} />;
   }
 
   return (
@@ -138,10 +161,7 @@ function MainApp() {
       </View>
 
       {/* Bottom Floating Dock Bar */}
-      <FloatingDockBar
-        currentTab={currentTab}
-        onSelectTab={handleSelectTab}
-      />
+      <FloatingDockBar currentTab={currentTab} onSelectTab={handleSelectTab} />
 
       {/* Priority Queue Floating Notification Toast */}
       <InAppNotificationToast
@@ -209,17 +229,21 @@ export default function AppRoot() {
       <SafeAreaProvider>
         <ThemeProvider>
           <I18nProvider>
-            <PreferencesProvider>
-              <FeedbackProvider>
-                <LogProvider>
-                  <MqttProvider autoConnect={true}>
-                    <DeviceProvider>
-                      <MainApp />
-                    </DeviceProvider>
-                  </MqttProvider>
-                </LogProvider>
-              </FeedbackProvider>
-            </PreferencesProvider>
+            <AuthProvider>
+              <PreferencesProvider>
+                <FeedbackProvider>
+                  <LogProvider>
+                    <MqttProvider autoConnect={true}>
+                      <ServerApiProvider>
+                        <DeviceProvider>
+                          <MainApp />
+                        </DeviceProvider>
+                      </ServerApiProvider>
+                    </MqttProvider>
+                  </LogProvider>
+                </FeedbackProvider>
+              </PreferencesProvider>
+            </AuthProvider>
           </I18nProvider>
         </ThemeProvider>
       </SafeAreaProvider>

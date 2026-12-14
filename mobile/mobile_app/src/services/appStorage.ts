@@ -3,6 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ASYNC_CONFIG, type StructuredLogEvent } from '@repo/contracts';
 import type { LanguageCode } from '../constants/translations';
 import { generateEphemeralClientId, isReservedClientId } from './connectionLifecycle';
+import { SECURE_KEYS, isSecureKey, secureSetItem, type SecureKey } from './secureStorage';
 
 export type AppTab = 'home' | 'events' | 'settings';
 
@@ -13,7 +14,30 @@ export interface PersistedBrokerConfig {
   clientId: string;
   keepAlive: number;
   useSsl: boolean;
+  /** Non-secret MQTT username (EMQX auth), safe to persist in AsyncStorage. */
+  username?: string;
+  /** Ref to the MQTT password inside SecureStore — the password itself is NEVER here. */
+  passwordRef?: string;
 }
+
+export type ServerApiScheme = 'http' | 'https';
+
+export interface PersistedServerApiConfig {
+  scheme: ServerApiScheme;
+  serverPort: number;
+  /**
+   * Optional dedicated REST host overriding the MQTT broker host (Phase 5F —
+   * "Server URL" field in Settings). Empty/undefined → derive from broker host.
+   */
+  serverHost?: string;
+  /** Ref to the Bearer token inside SecureStore — the token itself is NEVER here. */
+  authTokenRef?: string;
+}
+
+export const DEFAULT_SERVER_API_CONFIG: PersistedServerApiConfig = {
+  scheme: 'https',
+  serverPort: 5000,
+};
 
 export const DOOR_OPEN_THRESHOLD_OPTIONS = [30, 60, 120] as const;
 export type DoorOpenThresholdSec = (typeof DOOR_OPEN_THRESHOLD_OPTIONS)[number];
@@ -67,7 +91,10 @@ export const STORAGE_KEYS = {
   LOGS_CACHE: 'APP_LOGS_CACHE',
   NOTIF_CONFIG: 'SMARTHOME_NOTIF_CFG_STATE',
   SENSORY_CONFIG: 'SMARTHOME_SENSORY_CFG_STATE',
+  SERVER_API_CONFIG: 'SMARTHOME_SERVER_API_CFG',
   GUIDE_DISMISSED: 'esp32_guide_dismissed',
+  /** Phase 5G: biometric unlock preference (non-secret flag; the PIN hash/salt live in SecureStore only). */
+  AUTH_BIOMETRIC: 'APP_AUTH_BIOMETRIC',
 } as const;
 
 const VALID_TABS = new Set<AppTab>(['home', 'events', 'settings']);
@@ -162,7 +189,15 @@ export function sanitizeBrokerConfig(
       : defaults.keepAlive;
   const useSsl = typeof obj.useSsl === 'boolean' ? obj.useSsl : defaults.useSsl;
 
-  return { host, port, path, clientId, keepAlive, useSsl };
+  // Credential refs (Phase 5F): username is non-secret; passwordRef must be one of the
+  // known SECURE_KEYS — arbitrary refs are rejected fail-closed.
+  const username =
+    typeof obj.username === 'string' && obj.username.trim().length > 0
+      ? obj.username.trim()
+      : undefined;
+  const passwordRef = isSecureKey(obj.passwordRef) ? obj.passwordRef : undefined;
+
+  return { host, port, path, clientId, keepAlive, useSsl, username, passwordRef };
 }
 
 function isStructuredLogEvent(item: unknown): item is StructuredLogEvent {
@@ -285,13 +320,19 @@ export function readBrokerConfigSync(defaults: PersistedBrokerConfig): Persisted
 export function saveBrokerConfig(config: PersistedBrokerConfig): Promise<boolean> {
   // Intentionally omit `clientId` from persisted storage so multiple tabs or cloned backups
   // never collide on the same MQTT clientId and kick each other off EMQX.
-  const persisted = {
+  // Phase 5F: only username (non-secret) and the SecureStore `passwordRef` travel here —
+  // the plaintext password must never touch AsyncStorage.
+  const persisted: Record<string, unknown> = {
     host: config.host,
     port: config.port,
     path: config.path,
     keepAlive: config.keepAlive,
     useSsl: config.useSsl,
   };
+  if (config.username) persisted.username = config.username;
+  if (config.passwordRef && isSecureKey(config.passwordRef)) {
+    persisted.passwordRef = config.passwordRef;
+  }
   return safeSetItem(STORAGE_KEYS.BROKER_CONFIG, JSON.stringify(persisted));
 }
 
@@ -320,15 +361,33 @@ export function sanitizeNotificationConfig(raw: unknown): NotificationConfig {
       : DEFAULT_NOTIFICATION_CONFIG.doorOpenThresholdSec;
 
   return {
-    doorToggle: typeof obj.doorToggle === 'boolean' ? obj.doorToggle : DEFAULT_NOTIFICATION_CONFIG.doorToggle,
-    lightToggle: typeof obj.lightToggle === 'boolean' ? obj.lightToggle : DEFAULT_NOTIFICATION_CONFIG.lightToggle,
-    securityAck: typeof obj.securityAck === 'boolean' ? obj.securityAck : DEFAULT_NOTIFICATION_CONFIG.securityAck,
-    brokerStatus: typeof obj.brokerStatus === 'boolean' ? obj.brokerStatus : DEFAULT_NOTIFICATION_CONFIG.brokerStatus,
-    deniedAlert: typeof obj.deniedAlert === 'boolean' ? obj.deniedAlert : DEFAULT_NOTIFICATION_CONFIG.deniedAlert,
-    doorOpen: typeof obj.doorOpen === 'boolean' ? obj.doorOpen : DEFAULT_NOTIFICATION_CONFIG.doorOpen,
+    doorToggle:
+      typeof obj.doorToggle === 'boolean' ? obj.doorToggle : DEFAULT_NOTIFICATION_CONFIG.doorToggle,
+    lightToggle:
+      typeof obj.lightToggle === 'boolean'
+        ? obj.lightToggle
+        : DEFAULT_NOTIFICATION_CONFIG.lightToggle,
+    securityAck:
+      typeof obj.securityAck === 'boolean'
+        ? obj.securityAck
+        : DEFAULT_NOTIFICATION_CONFIG.securityAck,
+    brokerStatus:
+      typeof obj.brokerStatus === 'boolean'
+        ? obj.brokerStatus
+        : DEFAULT_NOTIFICATION_CONFIG.brokerStatus,
+    deniedAlert:
+      typeof obj.deniedAlert === 'boolean'
+        ? obj.deniedAlert
+        : DEFAULT_NOTIFICATION_CONFIG.deniedAlert,
+    doorOpen:
+      typeof obj.doorOpen === 'boolean' ? obj.doorOpen : DEFAULT_NOTIFICATION_CONFIG.doorOpen,
     doorOpenThresholdSec,
-    motionAlert: typeof obj.motionAlert === 'boolean' ? obj.motionAlert : DEFAULT_NOTIFICATION_CONFIG.motionAlert,
-    lwtAlert: typeof obj.lwtAlert === 'boolean' ? obj.lwtAlert : DEFAULT_NOTIFICATION_CONFIG.lwtAlert,
+    motionAlert:
+      typeof obj.motionAlert === 'boolean'
+        ? obj.motionAlert
+        : DEFAULT_NOTIFICATION_CONFIG.motionAlert,
+    lwtAlert:
+      typeof obj.lwtAlert === 'boolean' ? obj.lwtAlert : DEFAULT_NOTIFICATION_CONFIG.lwtAlert,
   };
 }
 
@@ -338,7 +397,8 @@ export function sanitizeSensoryConfig(raw: unknown): SensoryConfig {
   }
   const obj = raw as Record<string, unknown>;
   const soundVolume =
-    typeof obj.soundVolume === 'string' && VALID_SOUND_VOLUMES.has(obj.soundVolume as SoundVolumeLevel)
+    typeof obj.soundVolume === 'string' &&
+    VALID_SOUND_VOLUMES.has(obj.soundVolume as SoundVolumeLevel)
       ? (obj.soundVolume as SoundVolumeLevel)
       : DEFAULT_SENSORY_CONFIG.soundVolume;
 
@@ -420,4 +480,158 @@ export async function loadGuideDismissed(): Promise<boolean | null> {
 
 export function saveGuideDismissed(dismissed: boolean): Promise<boolean> {
   return safeSetItem(STORAGE_KEYS.GUIDE_DISMISSED, dismissed ? 'true' : 'false');
+}
+
+// ---------------------------------------------------------------------------
+// Auth preferences (Phase 5G — Task G2): biometric unlock flag.
+// NOTE: the PIN credential ({salt, hash}, atomic) and the lockout record are
+// NEVER here — they live exclusively in SecureStore via secureStorage.ts
+// (SECURE_KEYS.AUTH_PIN_CREDENTIAL / SECURE_KEYS.AUTH_LOCKOUT).
+// ---------------------------------------------------------------------------
+
+export function readBiometricEnabledSync(): boolean {
+  return getWebStorage()?.getItem(STORAGE_KEYS.AUTH_BIOMETRIC) === 'true';
+}
+
+export async function loadBiometricEnabled(): Promise<boolean> {
+  return (await safeGetItem(STORAGE_KEYS.AUTH_BIOMETRIC)) === 'true';
+}
+
+export function saveBiometricEnabled(enabled: boolean): Promise<boolean> {
+  return safeSetItem(STORAGE_KEYS.AUTH_BIOMETRIC, enabled ? 'true' : 'false');
+}
+
+// ---------------------------------------------------------------------------
+// Server API config (Phase 5F — Task F3): scheme/port in AsyncStorage, token in SecureStore
+// ---------------------------------------------------------------------------
+
+export function sanitizeServerApiConfig(
+  raw: unknown,
+  defaults: PersistedServerApiConfig
+): PersistedServerApiConfig {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...defaults };
+  }
+  const obj = raw as Record<string, unknown>;
+  const scheme: ServerApiScheme = obj.scheme === 'http' ? 'http' : 'https';
+  const serverPort =
+    typeof obj.serverPort === 'number' &&
+    Number.isInteger(obj.serverPort) &&
+    obj.serverPort >= 1 &&
+    obj.serverPort <= 65535
+      ? obj.serverPort
+      : defaults.serverPort;
+  const authTokenRef = isSecureKey(obj.authTokenRef) ? obj.authTokenRef : undefined;
+  const serverHost =
+    typeof obj.serverHost === 'string' && obj.serverHost.trim().length > 0
+      ? obj.serverHost.trim()
+      : undefined;
+  return { scheme, serverPort, serverHost, authTokenRef };
+}
+
+export async function loadServerApiConfig(): Promise<PersistedServerApiConfig> {
+  const saved = await safeGetItem(STORAGE_KEYS.SERVER_API_CONFIG);
+  if (!saved) return { ...DEFAULT_SERVER_API_CONFIG };
+  try {
+    return sanitizeServerApiConfig(JSON.parse(saved), DEFAULT_SERVER_API_CONFIG);
+  } catch {
+    return { ...DEFAULT_SERVER_API_CONFIG };
+  }
+}
+
+export function readServerApiConfigSync(): PersistedServerApiConfig {
+  const saved = getWebStorage()?.getItem(STORAGE_KEYS.SERVER_API_CONFIG);
+  if (!saved) return { ...DEFAULT_SERVER_API_CONFIG };
+  try {
+    return sanitizeServerApiConfig(JSON.parse(saved), DEFAULT_SERVER_API_CONFIG);
+  } catch {
+    return { ...DEFAULT_SERVER_API_CONFIG };
+  }
+}
+
+export function saveServerApiConfig(config: PersistedServerApiConfig): Promise<boolean> {
+  // Only the host/ref travel here — the plaintext token lives exclusively in SecureStore.
+  const persisted: Record<string, unknown> = {
+    scheme: config.scheme,
+    serverPort: config.serverPort,
+  };
+  if (config.serverHost) persisted.serverHost = config.serverHost;
+  if (config.authTokenRef && isSecureKey(config.authTokenRef)) {
+    persisted.authTokenRef = config.authTokenRef;
+  }
+  return safeSetItem(STORAGE_KEYS.SERVER_API_CONFIG, JSON.stringify(persisted));
+}
+
+// ---------------------------------------------------------------------------
+// One-time secret migration: legacy plaintext AsyncStorage → SecureStore (Phase 5F — Task F1)
+// ---------------------------------------------------------------------------
+
+/**
+ * Migrates legacy plaintext secrets (`MQTT_BROKER_CONFIG.password`,
+ * `SMARTHOME_SERVER_API_CFG.authToken`) into SecureStore and rewrites the
+ * AsyncStorage entries to hold only refs. Idempotent: entries without plaintext
+ * secrets are left byte-identical, so running it on every boot is safe.
+ * AsyncStorage is only rewritten AFTER the SecureStore write succeeds, so a
+ * failed migration never loses the secret.
+ */
+export async function migrateSecretsToSecureStorage(): Promise<void> {
+  await migratePlaintextSecret(
+    STORAGE_KEYS.BROKER_CONFIG,
+    'password',
+    'passwordRef',
+    SECURE_KEYS.MQTT_PASSWORD
+  );
+  await migratePlaintextSecret(
+    STORAGE_KEYS.SERVER_API_CONFIG,
+    'authToken',
+    'authTokenRef',
+    SECURE_KEYS.SERVER_API_TOKEN
+  );
+}
+
+/**
+ * Shared one-time migration: if the raw JSON stored under `storageKey` still
+ * carries a plaintext `secretField`, copy it into SecureStore under `secureKey`,
+ * then rewrite the entry with only the `refField` ref. AsyncStorage is rewritten
+ * AFTER the SecureStore write succeeds, so a failed migration never loses the
+ * secret; entries without plaintext secrets are left byte-identical (idempotent).
+ *
+ * A residual plaintext is NEVER skipped just because `refField` is already set:
+ * a previous boot may have written SecureStore but crashed before the AsyncStorage
+ * rewrite, leaving `secretField` + `refField` coexisting. In that case the
+ * SecureStore write is repeated idempotently and the entry is rewritten (via
+ * `safeSetItem`) to strip the plaintext again.
+ */
+async function migratePlaintextSecret(
+  storageKey: string,
+  secretField: string,
+  refField: string,
+  secureKey: SecureKey
+): Promise<void> {
+  const raw = await safeGetItem(storageKey);
+  if (!raw) return;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+  const obj = parsed as Record<string, unknown>;
+  const plaintext =
+    typeof obj[secretField] === 'string' && (obj[secretField] as string).length > 0
+      ? (obj[secretField] as string)
+      : undefined;
+  if (!plaintext) return;
+
+  try {
+    await secureSetItem(secureKey, plaintext);
+  } catch {
+    // Keep the plaintext in place rather than losing it; retry on next boot.
+    return;
+  }
+
+  const rewritten: Record<string, unknown> = { ...obj, [refField]: secureKey };
+  delete rewritten[secretField];
+  await safeSetItem(storageKey, JSON.stringify(rewritten));
 }

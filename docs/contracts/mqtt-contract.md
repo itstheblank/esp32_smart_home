@@ -112,12 +112,14 @@ The `data` object provides structured context when an event requires extra param
   "data": {
     "tagId": "<uppercase-hex-string>",
     "tagLen": <integer-byte-count>,
-    "result": "GRANTED" | "DENIED"
+    "result": "GRANTED" | "DENIED",
+    "reason": "<optional denial reason string>"
   }
   ```
   - `tagId`: Uppercase hexadecimal UID without spaces or separators (`2..16` hex characters, `tagId.length === tagLen * 2`, matching `^[0-9A-F]{2,16}$`).
   - `tagLen`: **Raw UID length in bytes** — not hex string length (`1..8`, e.g. `4` bytes for an 8-character hex UID such as a MIFARE Classic UID, `7` bytes for a 14-character hex NTAG/Ultralight UID, capped at `8` bytes by `RfidReaderEventData`).
   - `result`: Authorization outcome (`"GRANTED"` when `success` is `true`, `"DENIED"` when `success` is `false`).
+  - `reason`: **Optional** denial reason string, present only on `DENIED` RFID outcomes. Emitted by `LogService::logRfid` in `src/core/log_service.cpp` as a compile-time firmware literal (never user input), e.g. `"REPLAY_WINDOW"` when an identical UID is re-presented within the replay window (`src/devices/sensors/rfid_reader.cpp`).
 - For actions/events without extra metadata, `data` is an empty object: `{}`.
 
 ---
@@ -149,7 +151,7 @@ The `data` object provides structured context when an event requires extra param
   }
 }
 ```
-> **Note:** `tagLen` is `4` because `"12345678"` represents 4 raw UID bytes (2 hex chars per byte). When a card is rejected, `success` is `false` and `data.result` is `"DENIED"`.
+> **Note:** `tagLen` is `4` because `"12345678"` represents 4 raw UID bytes (2 hex chars per byte). When a card is rejected, `success` is `false` and `data.result` is `"DENIED"`; a `DENIED` log may also carry an optional `data.reason` (e.g. `"REPLAY_WINDOW"`).
 
 ---
 

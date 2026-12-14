@@ -44,7 +44,9 @@ export type CommandBlockedReason =
   | 'DOOR_JAMMED'
   | 'ALREADY_IN_STATE'
   | 'INVALID_COMMAND'
-  | 'PUBLISH_ERROR';
+  | 'PUBLISH_ERROR'
+  /** Phase 5G: rejected before orchestration by the AuthContext unlock gate (DOOR OPEN only). */
+  | 'AUTH_REQUIRED';
 
 export interface CommandExecutionResult {
   success: boolean;
@@ -143,9 +145,7 @@ export class CommandOrchestrator {
     const state = this.getState();
 
     if (!state.canSendCommands) {
-      const reason: CommandBlockedReason = !state.brokerConnected
-        ? 'BROKER_DOWN'
-        : 'ESP32_OFFLINE';
+      const reason: CommandBlockedReason = !state.brokerConnected ? 'BROKER_DOWN' : 'ESP32_OFFLINE';
       const error = !state.brokerConnected
         ? 'Chưa kết nối MQTT Broker! Không thể gửi lệnh điều khiển.'
         : 'Không thể điều khiển: Hệ thống hoặc ESP32 đang ngoại tuyến!';
@@ -171,7 +171,12 @@ export class CommandOrchestrator {
       payload = buildCommandPayload('LIGHT', targetCmd, DEFAULT_DEVICE_IDS.LIGHT);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
-      this.onEvent?.({ type: 'CMD_BLOCKED', device: 'LIGHT', reason: 'INVALID_COMMAND', error: message });
+      this.onEvent?.({
+        type: 'CMD_BLOCKED',
+        device: 'LIGHT',
+        reason: 'INVALID_COMMAND',
+        error: message,
+      });
       return { success: false, reason: 'INVALID_COMMAND', error: message };
     }
 
@@ -223,7 +228,12 @@ export class CommandOrchestrator {
       const confirmed = this.getState().lightState;
       this.dispatch({ type: 'LIGHT_ROLLBACK', timestampMs: this.now() });
       const message = err instanceof Error ? err.message : String(err);
-      this.onEvent?.({ type: 'CMD_BLOCKED', device: 'LIGHT', reason: 'PUBLISH_ERROR', error: message });
+      this.onEvent?.({
+        type: 'CMD_BLOCKED',
+        device: 'LIGHT',
+        reason: 'PUBLISH_ERROR',
+        error: message,
+      });
       this.onEvent?.({ type: 'LIGHT_ROLLBACK', confirmedState: confirmed });
       return { success: false, reason: 'PUBLISH_ERROR', error: message };
     }
@@ -233,9 +243,7 @@ export class CommandOrchestrator {
     const state = this.getState();
 
     if (!state.canSendCommands) {
-      const reason: CommandBlockedReason = !state.brokerConnected
-        ? 'BROKER_DOWN'
-        : 'ESP32_OFFLINE';
+      const reason: CommandBlockedReason = !state.brokerConnected ? 'BROKER_DOWN' : 'ESP32_OFFLINE';
       const error = !state.brokerConnected
         ? 'Chưa kết nối MQTT Broker! Không thể gửi lệnh điều khiển.'
         : 'Không thể điều khiển: Hệ thống hoặc ESP32 đang ngoại tuyến!';
@@ -267,7 +275,12 @@ export class CommandOrchestrator {
       payload = buildCommandPayload('DOOR', targetCmd, DEFAULT_DEVICE_IDS.DOOR);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
-      this.onEvent?.({ type: 'CMD_BLOCKED', device: 'DOOR', reason: 'INVALID_COMMAND', error: message });
+      this.onEvent?.({
+        type: 'CMD_BLOCKED',
+        device: 'DOOR',
+        reason: 'INVALID_COMMAND',
+        error: message,
+      });
       return { success: false, reason: 'INVALID_COMMAND', error: message };
     }
 
@@ -297,7 +310,12 @@ export class CommandOrchestrator {
       this.clearDoorPending();
       this.dispatch({ type: 'DOOR_ROLLBACK', timestampMs: this.now() });
       const message = err instanceof Error ? err.message : String(err);
-      this.onEvent?.({ type: 'CMD_BLOCKED', device: 'DOOR', reason: 'PUBLISH_ERROR', error: message });
+      this.onEvent?.({
+        type: 'CMD_BLOCKED',
+        device: 'DOOR',
+        reason: 'PUBLISH_ERROR',
+        error: message,
+      });
       return { success: false, reason: 'PUBLISH_ERROR', error: message };
     }
   }
@@ -356,7 +374,11 @@ export class CommandOrchestrator {
       snapshot.lightState !== null &&
       state.lightState !== snapshot.lightState
     ) {
-      this.dispatch({ type: 'LIGHT_STATE_RECEIVED', state: snapshot.lightState, timestampMs: nowMs });
+      this.dispatch({
+        type: 'LIGHT_STATE_RECEIVED',
+        state: snapshot.lightState,
+        timestampMs: nowMs,
+      });
       changed = true;
     }
 
@@ -367,7 +389,11 @@ export class CommandOrchestrator {
         (curDoor.doorState !== snapshot.doorState ||
           (curDoor.doorFsm === 'JAMMED' && snapshot.doorJammed === false))
       ) {
-        this.dispatch({ type: 'DOOR_STATE_RECEIVED', state: snapshot.doorState, timestampMs: nowMs });
+        this.dispatch({
+          type: 'DOOR_STATE_RECEIVED',
+          state: snapshot.doorState,
+          timestampMs: nowMs,
+        });
         changed = true;
       }
 

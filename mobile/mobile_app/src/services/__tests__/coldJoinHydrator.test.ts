@@ -3,6 +3,19 @@ import {
   deriveColdJoinSnapshot,
   fetchServerColdJoinSnapshot,
 } from '../coldJoinHydrator';
+import { ServerApiClient, ServerApiError } from '../serverApiClient';
+
+/** Valid smarthome/logs entries (newest-first) proving ESP32 online + LIGHT ON. */
+const ONLINE_LIGHT_ON_LOGS = [
+  {
+    topic: 'smarthome/logs',
+    raw: JSON.stringify({ device: 'LIGHT', id: 1, action: 'ON', success: true, data: {} }),
+  },
+  {
+    topic: 'smarthome/logs',
+    raw: JSON.stringify({ device: 'SYSTEM', id: 0, action: 'ONLINE', success: true, data: {} }),
+  },
+];
 
 describe('ColdJoinHydrator (2nd-User State Recovery via Server /api/logs — Decision 1A)', () => {
   it('[ColdJoin][Derive] reconstructs latest ESP32/Light/Door/Motion/RFID snapshot from newest-first /api/logs while ignoring smarthome/cmd', () => {
@@ -151,23 +164,100 @@ describe('ColdJoinHydrator (2nd-User State Recovery via Server /api/logs — Dec
     expect(snap?.lightState).toBe('ON');
   });
 
-  it('[ColdJoin][FailOpen] returns null gracefully when server is unreachable, times out, or returns invalid JSON', async () => {
-    const failingFetch = vi.fn().mockRejectedValue(new Error('Connection refused'));
-    expect(
-      await fetchServerColdJoinSnapshot('127.0.0.1', { fetchImpl: failingFetch as unknown as typeof fetch })
-    ).toBeNull();
+  it('[ColdJoin][NoUnauthFallback] never performs an unauthenticated raw fetch when no client is available', async () => {
+    const fetchSpy = vi.fn();
+    const globalAny = globalThis as unknown as { fetch?: unknown };
+    const prevFetch = globalAny.fetch;
+    globalAny.fetch = fetchSpy;
+    try {
+      expect(await fetchServerColdJoinSnapshot({})).toBeNull();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      globalAny.fetch = prevFetch;
+    }
+  });
+});
 
-    const badStatusFetch = vi.fn().mockResolvedValue({ ok: false, status: 503 });
-    expect(
-      await fetchServerColdJoinSnapshot('127.0.0.1', { fetchImpl: badStatusFetch as unknown as typeof fetch })
-    ).toBeNull();
-
-    const emptyFetch = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => [],
+describe('ColdJoinHydrator via shared ServerApiClient (Phase 5F — Task F3)', () => {
+  it('[ColdJoin][Client] hydrates through the injected ServerApiClient (auth + timeout come for free)', async () => {
+    const requests: { path: string; init?: RequestInit }[] = [];
+    const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push({ path: String(input), init });
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify(ONLINE_LIGHT_ON_LOGS),
+      } as unknown as Response;
     });
-    expect(
-      await fetchServerColdJoinSnapshot('127.0.0.1', { fetchImpl: emptyFetch as unknown as typeof fetch })
-    ).toBeNull();
+    const client = new ServerApiClient({
+      baseUrl: 'https://192.168.1.15:5000',
+      authTokenProvider: async () => 'bearer-tok',
+      fetchFn,
+    });
+
+    const snapshot = await fetchServerColdJoinSnapshot({ client });
+
+    expect(snapshot).toEqual({
+      esp32Online: true,
+      lightState: 'ON',
+      doorState: null,
+      doorJammed: null,
+      motionState: null,
+      lastAccessEvent: null,
+    });
+    // Went through the client: /api/logs on the configured base URL (bounded
+    // hydration) with the Bearer header attached.
+    expect(requests).toHaveLength(1);
+    expect(requests[0].path).toBe('https://192.168.1.15:5000/api/logs?limit=50');
+    expect(requests[0].init?.headers).toMatchObject({ Authorization: 'Bearer bearer-tok' });
+  });
+
+  it('[ColdJoin][401] surfaces an explicit auth-required callback instead of silently empty data', async () => {
+    const fetchFn = vi.fn(async () =>
+      ({
+        ok: false,
+        status: 401,
+        text: async () => JSON.stringify({ message: 'Unauthorized' }),
+      }) as unknown as Response
+    );
+    const client = new ServerApiClient({ baseUrl: 'https://h:5000', fetchFn });
+    const onAuthRequired = vi.fn();
+
+    const snapshot = await fetchServerColdJoinSnapshot({ client, onAuthRequired });
+
+    expect(snapshot).toBeNull();
+    expect(onAuthRequired).toHaveBeenCalledTimes(1);
+  });
+
+  it('[ColdJoin][NetworkFailOpen] transient network errors stay fail-open and never trigger the auth callback', async () => {
+    const fetchFn = vi.fn(async () => {
+      throw new TypeError('fetch failed');
+    });
+    const client = new ServerApiClient({ baseUrl: 'https://h:5000', fetchFn });
+    const onAuthRequired = vi.fn();
+
+    const snapshot = await fetchServerColdJoinSnapshot({ client, onAuthRequired });
+
+    expect(snapshot).toBeNull();
+    expect(onAuthRequired).not.toHaveBeenCalled();
+  });
+
+  it('[ColdJoin][OtherStatus] non-401 HTTP failures stay fail-open without the auth callback', async () => {
+    const fetchFn = vi.fn(async () =>
+      ({
+        ok: false,
+        status: 503,
+        text: async () => JSON.stringify({ message: 'Service Unavailable' }),
+      }) as unknown as Response
+    );
+    const client = new ServerApiClient({ baseUrl: 'https://h:5000', fetchFn });
+    const onAuthRequired = vi.fn();
+
+    expect(await fetchServerColdJoinSnapshot({ client, onAuthRequired })).toBeNull();
+    expect(onAuthRequired).not.toHaveBeenCalled();
+  });
+
+  it('[ColdJoin][NoClient] returns null when no client is provided (no unauthenticated fallback)', async () => {
+    expect(await fetchServerColdJoinSnapshot({})).toBeNull();
   });
 });

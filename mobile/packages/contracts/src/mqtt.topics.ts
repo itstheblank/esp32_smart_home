@@ -112,6 +112,12 @@ export interface RfidTagData {
   tagLen: number;
   /** Authorization outcome; optional for backward compatibility with legacy logs. */
   result?: AccessResult;
+  /**
+   * Optional compile-time firmware denial reason (e.g. "REPLAY_WINDOW"),
+   * present only on DENIED outcomes (mirrors `rfidDataSchema.reason` in
+   * docs/contracts/mqtt-contract.json).
+   */
+  reason?: string;
 }
 
 /** Normalized RFID access event consumed by mobile UI state/history. */

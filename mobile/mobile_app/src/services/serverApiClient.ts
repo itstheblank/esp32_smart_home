@@ -1,6 +1,6 @@
 /**
  * ServerApiClient — REST client for the Smart Home Web Server
- * (`http://<brokerHost>:5000`).
+ * (`https://<brokerHost>:5000` by default; scheme configurable in Settings).
  *
  * Endpoints (server/controllers/api_controller.py):
  *   GET    /api/logs              → ServerLogEntry[]
@@ -153,17 +153,32 @@ export interface ServerApiClientOptions {
    * token-free so zero-auth deployments behave exactly as before.
    */
   authToken?: string;
+  /**
+   * Phase 5F (Task F3): per-request token source (SecureStore-backed in
+   * production). Consulted on EVERY request so rotated secrets are picked up
+   * without reconstructing the client. Takes precedence over the static
+   * `authToken`. A provider failure fails CLOSED (ServerApiError) instead of
+   * silently downgrading to an unauthenticated request.
+   */
+  authTokenProvider?: () => string | null | Promise<string | null>;
 }
+
+export type ServerApiScheme = 'http' | 'https';
 
 /**
  * Builds the REST base URL from the MQTT broker host configured in Settings:
  * trims whitespace, strips any scheme/path/explicit port, and defaults the
- * port to 5000. Empty input falls back to the loopback address so callers
- * never build an invalid URL.
+ * port to 5000. Phase 5F: the scheme defaults to **https** and is configurable
+ * (`http` for local-only debugging). Empty input falls back to the loopback
+ * address so callers never build an invalid URL.
  */
-export function buildServerBaseUrl(host: string, port: number = DEFAULT_SERVER_PORT): string {
+export function buildServerBaseUrl(
+  host: string,
+  port: number = DEFAULT_SERVER_PORT,
+  scheme: ServerApiScheme = 'https'
+): string {
   const raw = (host ?? '').trim();
-  if (!raw) return `http://127.0.0.1:${port}`;
+  if (!raw) return `${scheme}://127.0.0.1:${port}`;
 
   let hostPart = raw.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, '');
   hostPart = hostPart.split('/')[0];
@@ -179,8 +194,77 @@ export function buildServerBaseUrl(host: string, port: number = DEFAULT_SERVER_P
     }
   }
 
-  if (!hostPart || hostPart === '[') return `http://127.0.0.1:${port}`;
-  return `http://${hostPart}:${port}`;
+  if (!hostPart || hostPart === '[') return `${scheme}://127.0.0.1:${port}`;
+  return `${scheme}://${hostPart}:${port}`;
+}
+
+export interface ParsedServerUrlInput {
+  host: string;
+  port?: number;
+  scheme?: ServerApiScheme;
+}
+
+/**
+ * Phase 5F: parses a pasted "Server URL" input into `{ host, port?, scheme? }`
+ * for persistence (host-only storage + scheme/port config fields). Bare hosts
+ * pass through with no port/scheme (defaults apply later).
+ */
+export function parseServerUrlInput(raw: string): ParsedServerUrlInput {
+  const input = (raw ?? '').trim();
+  if (!input) return { host: '' };
+
+  let scheme: ServerApiScheme | undefined;
+  let rest = input;
+  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//.exec(rest);
+  if (schemeMatch) {
+    if (schemeMatch[1].toLowerCase() === 'https') scheme = 'https';
+    else if (schemeMatch[1].toLowerCase() === 'http') scheme = 'http';
+    rest = rest.slice(schemeMatch[0].length);
+  }
+
+  rest = rest.split('/')[0];
+
+  let host = rest;
+  let port: number | undefined;
+  if (host.startsWith('[')) {
+    const end = host.indexOf(']');
+    if (end !== -1) host = host.slice(0, end + 1);
+  } else {
+    const colonIndex = host.lastIndexOf(':');
+    const maybePort = host.slice(colonIndex + 1);
+    if (colonIndex !== -1 && /^\d+$/.test(maybePort)) {
+      const parsed = parseInt(maybePort, 10);
+      if (parsed >= 1 && parsed <= 65535) {
+        host = host.slice(0, colonIndex);
+        port = parsed;
+      }
+    }
+  }
+
+  host = host.trim();
+  const result: ParsedServerUrlInput = { host };
+  if (port !== undefined) result.port = port;
+  if (scheme !== undefined) result.scheme = scheme;
+  return result;
+}
+
+export interface ServerApiEndpointConfig {
+  scheme: ServerApiScheme;
+  serverPort: number;
+  /** Optional dedicated REST host overriding the MQTT broker host. */
+  serverHost?: string;
+}
+
+/**
+ * Phase 5F: resolves the REST base URL from stored server API config, falling
+ * back to the MQTT broker host when no dedicated server host is configured.
+ */
+export function resolveServerApiBaseUrl(
+  config: ServerApiEndpointConfig,
+  fallbackHost: string
+): string {
+  const host = (config.serverHost ?? '').trim() || fallbackHost.trim();
+  return buildServerBaseUrl(host, config.serverPort, config.scheme);
 }
 
 export class ServerApiClient {
@@ -188,12 +272,14 @@ export class ServerApiClient {
   private readonly timeoutMs: number;
   private readonly fetchFn: typeof fetch;
   private readonly authToken: string;
+  private readonly authTokenProvider?: () => string | null | Promise<string | null>;
 
   constructor({
     baseUrl,
     timeoutMs = DEFAULT_TIMEOUT_MS,
     fetchFn,
     authToken,
+    authTokenProvider,
   }: ServerApiClientOptions) {
     if (!baseUrl || typeof baseUrl !== 'string') {
       throw new ServerApiError('ServerApiClient requires a valid baseUrl');
@@ -203,22 +289,46 @@ export class ServerApiClient {
     // Trimmed once at construction; the token only travels in the
     // Authorization header and is never included in errors or logs.
     this.authToken = (authToken ?? '').trim();
+    this.authTokenProvider = authTokenProvider;
     // Dependency-injectable fetch so unit tests never hit the network.
     this.fetchFn =
       fetchFn ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
+  }
+
+  /**
+   * Phase 5F: resolves the Bearer token for ONE request. Provider errors fail
+   * closed (no unauthenticated downgrade) and never leak the token.
+   */
+  private async resolveAuthToken(): Promise<string | null> {
+    if (this.authTokenProvider) {
+      let resolved: string | null;
+      try {
+        resolved = await this.authTokenProvider();
+      } catch {
+        throw new ServerApiError('Failed to resolve auth token');
+      }
+      const trimmed = (resolved ?? '').trim();
+      return trimmed ? trimmed : null;
+    }
+    return this.authToken || null;
   }
 
   private async request<TResponse>(
     path: string,
     options: { method?: string; body?: unknown } = {}
   ): Promise<TResponse> {
+    // Resolve the token BEFORE arming the timeout so provider failures never
+    // leak the abort timer.
+    const authToken = await this.resolveAuthToken();
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
 
-    // Task 4: attach the Bearer token on every request when configured.
+    // Task 4 + Phase 5F: attach the Bearer token on every request when a
+    // token is available (static option or per-request provider).
     const headers: Record<string, string> = {};
     if (options.body !== undefined) headers['Content-Type'] = 'application/json';
-    if (this.authToken) headers['Authorization'] = `Bearer ${this.authToken}`;
+    if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
 
     let response: Response;
     try {

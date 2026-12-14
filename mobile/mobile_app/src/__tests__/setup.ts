@@ -2,6 +2,49 @@
 
 import React from 'react';
 import { vi } from 'vitest';
+import { createHash, randomBytes } from 'node:crypto';
+
+/**
+ * expo-crypto double (Phase 5G): delegates to node:crypto so tests exercise
+ * REAL SHA-256 semantics — hash determinism/verification tests are meaningful,
+ * not tautological. Each test file can vi.mocked() these for fault injection.
+ */
+vi.mock('expo-crypto', () => ({
+  CryptoDigestAlgorithm: {
+    SHA1: 'SHA-1',
+    SHA256: 'SHA-256',
+    SHA384: 'SHA-384',
+    SHA512: 'SHA-512',
+    MD5: 'MD5',
+  },
+  CryptoEncoding: { HEX: 'hex', BASE64: 'base64' },
+  digestStringAsync: vi.fn(async (_algorithm: string, data: string) =>
+    createHash('sha256').update(String(data), 'utf8').digest('hex')
+  ),
+  getRandomBytesAsync: vi.fn(async (byteLength: number) => new Uint8Array(randomBytes(byteLength))),
+}));
+
+/**
+ * expo-local-authentication double (Phase 5G): hardware present + enrolled +
+ * successful authentication by default; tests re-configure per scenario.
+ */
+const localAuthState = {
+  hasHardware: true,
+  isEnrolled: true,
+  authenticateResult: { success: true } as { success: boolean; error?: string },
+};
+
+vi.mock('expo-local-authentication', () => ({
+  hasHardwareAsync: vi.fn(async () => localAuthState.hasHardware),
+  isEnrolledAsync: vi.fn(async () => localAuthState.isEnrolled),
+  supportedAuthenticationTypesAsync: vi.fn(async () => [1]),
+  authenticateAsync: vi.fn(async () => localAuthState.authenticateResult),
+  AuthenticationType: { FINGERPRINT: 1, FACIAL_RECOGNITION: 2, IRIS: 3 },
+  SecurityLevel: { NONE: 0, SECRET: 1, BIOMETRIC: 2 },
+  __setLocalAuthMockState: (next: Partial<typeof localAuthState>) => {
+    Object.assign(localAuthState, next);
+  },
+}));
 
 vi.mock('@expo-google-fonts/plus-jakarta-sans', () => ({
   useFonts: () => [true],
@@ -147,6 +190,33 @@ vi.mock('expo-status-bar', () => ({
   StatusBar: () => null,
 }));
 
+// In-memory SecureStore double (Phase 5F — Task F1). Tests that exercise the native
+// path flip Platform.OS to 'ios' and restore it afterwards.
+const secureStoreMemory = new Map<string, string>();
+
+vi.mock('expo-secure-store', () => ({
+  getItemAsync: vi.fn(async (key: string) => secureStoreMemory.get(key) ?? null),
+  setItemAsync: vi.fn(async (key: string, value: string) => {
+    secureStoreMemory.set(key, String(value));
+  }),
+  deleteItemAsync: vi.fn(async (key: string) => {
+    secureStoreMemory.delete(key);
+  }),
+  KeychainAccessibility: {
+    AFTER_FIRST_UNLOCK: 0,
+    AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: 1,
+    ALWAYS: 2,
+    ALWAYS_THIS_DEVICE_ONLY: 3,
+    WHEN_UNLOCKED: 4,
+    WHEN_PASSCODE_SET_THIS_DEVICE_ONLY: 5,
+    WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6,
+  },
+  WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6,
+  __clearSecureStoreMockStore: () => {
+    secureStoreMemory.clear();
+  },
+}));
+
 vi.mock('expo-haptics', () => ({
   ImpactFeedbackStyle: {
     Light: 'light',
@@ -205,18 +275,4 @@ vi.mock('expo-notifications', () => ({
   requestPermissionsAsync: vi.fn(async () => ({ granted: true, status: 'granted' })),
   scheduleNotificationAsync: vi.fn(async () => 'mock-notification-id'),
   cancelScheduledNotificationAsync: vi.fn(async () => undefined),
-}));
-
-vi.mock('expo-haptics', () => ({
-  notificationAsync: vi.fn(async () => undefined),
-  impactAsync: vi.fn(async () => undefined),
-  selectionAsync: vi.fn(async () => undefined),
-  NotificationFeedbackType: { Success: 'success', Warning: 'warning', Error: 'error' },
-  ImpactFeedbackStyle: {
-    Light: 'light',
-    Medium: 'medium',
-    Heavy: 'heavy',
-    Rigid: 'rigid',
-    Soft: 'soft',
-  },
 }));

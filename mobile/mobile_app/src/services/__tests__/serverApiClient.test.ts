@@ -3,6 +3,8 @@ import {
   ServerApiClient,
   ServerApiError,
   buildServerBaseUrl,
+  parseServerUrlInput,
+  resolveServerApiBaseUrl,
   DEFAULT_SERVER_PORT,
 } from '../serverApiClient';
 
@@ -40,36 +42,75 @@ const SAMPLE_RULE = {
 };
 
 describe('buildServerBaseUrl', () => {
-  it('builds http://<host>:5000 from a bare IPv4 host', () => {
-    expect(buildServerBaseUrl('192.168.1.15')).toBe('http://192.168.1.15:5000');
+  it('builds https://<host>:5000 from a bare IPv4 host (https default, Phase 5F)', () => {
+    expect(buildServerBaseUrl('192.168.1.15')).toBe('https://192.168.1.15:5000');
   });
 
   it('uses the default port 5000', () => {
     expect(DEFAULT_SERVER_PORT).toBe(5000);
-    expect(buildServerBaseUrl('mybroker.local')).toBe('http://mybroker.local:5000');
+    expect(buildServerBaseUrl('mybroker.local')).toBe('https://mybroker.local:5000');
   });
 
   it('trims whitespace around the host', () => {
-    expect(buildServerBaseUrl('  10.0.0.2  ')).toBe('http://10.0.0.2:5000');
+    expect(buildServerBaseUrl('  10.0.0.2  ')).toBe('https://10.0.0.2:5000');
   });
 
   it('strips an explicit broker websocket port from the host', () => {
-    expect(buildServerBaseUrl('192.168.1.15:8083')).toBe('http://192.168.1.15:5000');
+    expect(buildServerBaseUrl('192.168.1.15:8083')).toBe('https://192.168.1.15:5000');
   });
 
   it('strips scheme and path if a full URL is pasted', () => {
-    expect(buildServerBaseUrl('http://192.168.1.15:9000/api')).toBe('http://192.168.1.15:5000');
-    // The REST server is plain HTTP on the LAN (Config.WEB_HOST/WEB_PORT).
-    expect(buildServerBaseUrl('https://broker.lan/mqtt')).toBe('http://broker.lan:5000');
+    expect(buildServerBaseUrl('http://192.168.1.15:9000/api')).toBe('https://192.168.1.15:5000');
+    expect(buildServerBaseUrl('https://broker.lan/mqtt')).toBe('https://broker.lan:5000');
   });
 
   it('falls back to loopback for empty input', () => {
-    expect(buildServerBaseUrl('')).toBe('http://127.0.0.1:5000');
-    expect(buildServerBaseUrl('   ')).toBe('http://127.0.0.1:5000');
+    expect(buildServerBaseUrl('')).toBe('https://127.0.0.1:5000');
+    expect(buildServerBaseUrl('   ')).toBe('https://127.0.0.1:5000');
   });
 
-  it('supports a custom port', () => {
-    expect(buildServerBaseUrl('192.168.1.15', 8080)).toBe('http://192.168.1.15:8080');
+  it('supports a custom port and an explicit http scheme (Phase 5F)', () => {
+    expect(buildServerBaseUrl('192.168.1.15', 8080)).toBe('https://192.168.1.15:8080');
+    expect(buildServerBaseUrl('192.168.1.15', 8443, 'https')).toBe('https://192.168.1.15:8443');
+    expect(buildServerBaseUrl('192.168.1.15', 5000, 'http')).toBe('http://192.168.1.15:5000');
+  });
+});
+
+describe('parseServerUrlInput + resolveServerApiBaseUrl (Phase 5F — Task F3)', () => {
+  it('parses pasted URLs into host + optional scheme/port, keeping bare hosts intact', () => {
+    expect(parseServerUrlInput('192.168.1.15')).toEqual({ host: '192.168.1.15' });
+    expect(parseServerUrlInput('http://192.168.1.15:8443/api')).toEqual({
+      host: '192.168.1.15',
+      port: 8443,
+      scheme: 'http',
+    });
+    expect(parseServerUrlInput('https://broker.lan')).toEqual({
+      host: 'broker.lan',
+      scheme: 'https',
+    });
+    expect(parseServerUrlInput('   ')).toEqual({ host: '' });
+  });
+
+  it('resolves the base URL from server config, falling back to the broker host', () => {
+    expect(
+      resolveServerApiBaseUrl(
+        { scheme: 'https', serverPort: 5000 },
+        '192.168.1.15'
+      )
+    ).toBe('https://192.168.1.15:5000');
+    expect(
+      resolveServerApiBaseUrl(
+        { scheme: 'http', serverPort: 8443, serverHost: 'api.lan' },
+        '192.168.1.15'
+      )
+    ).toBe('http://api.lan:8443');
+    // Empty/whitespace serverHost falls back to the broker host
+    expect(
+      resolveServerApiBaseUrl(
+        { scheme: 'https', serverPort: 5000, serverHost: '   ' },
+        '192.168.1.15'
+      )
+    ).toBe('https://192.168.1.15:5000');
   });
 });
 
@@ -363,5 +404,69 @@ describe('ServerApiClient — Bearer token (Task 4)', () => {
 
     await expect(client.clearServerLogs()).rejects.toThrow(/Unauthorized/);
     await expect(client.clearServerLogs()).rejects.not.toThrow(/super-secret-token/);
+  });
+});
+
+describe('ServerApiClient — per-request token provider (Phase 5F — Task F3)', () => {
+  it('resolves the token from the SecureStore-backed provider on every request', async () => {
+    const { fetchFn, calls } = makeFetch(() => jsonResponse({ status: 'ok' }));
+    // Simulates SecureStore: each call re-reads the (mutable) secret.
+    let storedToken: string | null = 'token-v1';
+    const client = new ServerApiClient({
+      baseUrl: 'http://h:5000',
+      authTokenProvider: async () => storedToken,
+      fetchFn,
+    });
+
+    await client.listRules();
+    expect(calls[0].init?.headers).toMatchObject({ Authorization: 'Bearer token-v1' });
+
+    // Token rotated in SecureStore → the next request picks it up (no stale copy).
+    storedToken = 'token-v2';
+    await client.listRules();
+    expect(calls[1].init?.headers).toMatchObject({ Authorization: 'Bearer token-v2' });
+  });
+
+  it('omits the Authorization header when the provider resolves null/empty', async () => {
+    const { fetchFn, calls } = makeFetch(() => jsonResponse([]));
+    const client = new ServerApiClient({
+      baseUrl: 'http://h:5000',
+      authTokenProvider: async () => null,
+      fetchFn,
+    });
+
+    await client.listRules();
+    const headers = (calls[0].init?.headers ?? {}) as Record<string, string>;
+    expect(headers['Authorization']).toBeUndefined();
+
+    await client.listRules();
+    const headers2 = (calls[1].init?.headers ?? {}) as Record<string, string>;
+    expect(headers2['Authorization']).toBeUndefined();
+  });
+
+  it('provider errors surface as ServerApiError without a leaked token', async () => {
+    const { fetchFn } = makeFetch(() => jsonResponse([]));
+    const client = new ServerApiClient({
+      baseUrl: 'http://h:5000',
+      authTokenProvider: async () => {
+        throw new Error('securestore boom super-secret');
+      },
+      fetchFn,
+    });
+
+    await expect(client.listRules()).rejects.toMatchObject({ name: 'ServerApiError' });
+    await expect(client.listRules()).rejects.not.toThrow(/super-secret/);
+  });
+
+  it('trims tokens coming from the provider', async () => {
+    const { fetchFn, calls } = makeFetch(() => jsonResponse({ status: 'ok' }));
+    const client = new ServerApiClient({
+      baseUrl: 'http://h:5000',
+      authTokenProvider: async () => '  padded-token  ',
+      fetchFn,
+    });
+
+    await client.listRules();
+    expect(calls[0].init?.headers).toMatchObject({ Authorization: 'Bearer padded-token' });
   });
 });

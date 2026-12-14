@@ -24,6 +24,7 @@ import {
   createSecurityAckLog,
 } from '../services/activityLogMapper';
 import { fetchServerColdJoinSnapshot } from '../services/coldJoinHydrator';
+import { useServerApi } from './ServerApiContext';
 import { createCrossTabSync, type CrossTabSyncHandle } from '../services/crossTabSync';
 import { DoorOpenMonitor } from '../services/doorOpenMonitor';
 import { mapDeviceEventToFeedback } from '../services/deviceEventFeedback';
@@ -96,7 +97,8 @@ const DeviceContext = createContext<DeviceContextValue | null>(null);
 
 export const DeviceProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { t } = useI18n();
-  const { isConnected, brokerConfig, subscribe, publish } = useMqtt();
+  const { isConnected, subscribe, publish } = useMqtt();
+  const { client: serverApiClient, reportAuthRequired } = useServerApi();
   const { appendLog } = useAppLogs();
   const { notifCfg } = usePreferences();
   const { showToast, triggerFeedback, enterSyncGrace } = useFeedback();
@@ -288,7 +290,8 @@ export const DeviceProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   // 2-tier Cold-Join / Reconnect hydration:
   //   Tier 1 (0ms): Ask any live sibling browser tab via BroadcastChannel (includes JAMMED + Security Ack)
-  //   Tier 2 (350ms fallback): Fetch GET http://<host>:5000/api/logs (cross-device / solo tab; fail-open)
+  //   Tier 2 (350ms fallback): Fetch GET /api/logs via the shared ServerApiClient
+  //     (https by default, Bearer auth; cross-device / solo tab; fail-open)
   useEffect(() => {
     if (!isConnected) {
       pendingPeerSyncRef.current = null;
@@ -302,7 +305,13 @@ export const DeviceProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     const timer = setTimeout(() => {
       if (!active || peerResponded) return;
-      void fetchServerColdJoinSnapshot(brokerConfig.host).then((snapshot) => {
+      // Phase 5F (Task F3): hydrated through the shared ServerApiClient (Bearer auth,
+      // no unauthenticated raw-fetch fallback); 401 surfaces an explicit auth-required
+      // state instead of silently empty data.
+      void fetchServerColdJoinSnapshot({
+        client: serverApiClient,
+        onAuthRequired: reportAuthRequired,
+      }).then((snapshot) => {
         if (active && !peerResponded && snapshot) {
           enterSyncGraceRef.current();
           orchestratorRef.current?.applyColdJoinSnapshot(snapshot);
@@ -330,7 +339,7 @@ export const DeviceProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         pendingPeerSyncRef.current = null;
       }
     };
-  }, [isConnected, brokerConfig.host]);
+  }, [isConnected, serverApiClient, reportAuthRequired]);
 
   // Subscribe to firmware logs + read-only command stream (contract v2.0.0)
   useEffect(() => {

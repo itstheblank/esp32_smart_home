@@ -5,9 +5,11 @@ import type { StructuredLogEvent } from '@repo/contracts';
 import App from '../../App';
 import { ThemeProvider } from '../context/ThemeContext';
 import { I18nProvider } from '../context/I18nContext';
+import { AuthProvider } from '../context/AuthContext';
 import { PreferencesProvider } from '../context/PreferencesContext';
 import { FeedbackProvider } from '../context/FeedbackContext';
 import { MqttProvider } from '../context/MqttContext';
+import { ServerApiProvider } from '../context/ServerApiContext';
 import { DeviceProvider } from '../context/DeviceContext';
 import { LogProvider } from '../context/LogContext';
 import { SettingsScreen } from '../screens/SettingsScreen';
@@ -28,15 +30,19 @@ function TestWrapper({
   return (
     <ThemeProvider>
       <I18nProvider initialLang={initialLang}>
-        <PreferencesProvider>
-          <FeedbackProvider>
-            <LogProvider>
-              <MqttProvider>
-                <DeviceProvider>{children}</DeviceProvider>
-              </MqttProvider>
-            </LogProvider>
-          </FeedbackProvider>
-        </PreferencesProvider>
+        <AuthProvider>
+          <PreferencesProvider>
+            <FeedbackProvider>
+              <LogProvider>
+                <MqttProvider>
+                  <ServerApiProvider>
+                    <DeviceProvider>{children}</DeviceProvider>
+                  </ServerApiProvider>
+                </MqttProvider>
+              </LogProvider>
+            </FeedbackProvider>
+          </PreferencesProvider>
+        </AuthProvider>
       </I18nProvider>
     </ThemeProvider>
   );
@@ -178,6 +184,15 @@ describe('Screen Definitions & Full App Render Verification', () => {
     expect(html).toContain('Chẩn Đoán &amp; Khắc Phục Sự Cố');
     expect(html).toContain('Phiên Client ID');
     expect(html).toContain('Sao chép JSON chẩn đoán');
+    // Phase 5F (Task F2): masked MQTT credentials + SSL/WSS toggle in broker card
+    expect(html).toContain('Tên người dùng MQTT');
+    expect(html).toContain('Mật khẩu MQTT');
+    expect(html).toContain('Mã hóa SSL/WSS');
+    // Phase 5F (Task F3): Server REST API section with masked token field
+    expect(html).toContain('Máy Chủ REST API');
+    expect(html).toContain('URL / IP Máy chủ API');
+    expect(html).toContain('API Token (Bearer)');
+    expect(html).toContain('Lưu Cấu Hình API');
   });
 
   it('AppErrorBoundary captures render errors via getDerivedStateFromError and renders bilingual recovery UI', async () => {

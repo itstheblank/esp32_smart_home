@@ -1,13 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  TextInput,
-  TouchableOpacity,
-} from 'react-native';
-import { useMqtt } from '../context/MqttContext';
+import { View, Text, StyleSheet, ScrollView, TextInput, TouchableOpacity } from 'react-native';
+import { useMqtt, DEFAULT_BROKER_CONFIG } from '../context/MqttContext';
+import { useServerApi } from '../context/ServerApiContext';
 import { useTheme } from '../context/ThemeContext';
 import { useI18n } from '../context/I18nContext';
 import {
@@ -16,6 +10,8 @@ import {
   type SensoryBooleanKey,
 } from '../context/PreferencesContext';
 import { useFeedback } from '../context/FeedbackContext';
+import { useAuth } from '../context/AuthContext';
+import { PinEnrollmentForm } from '../components/auth/PinEnrollmentForm';
 import {
   DOOR_OPEN_THRESHOLD_OPTIONS,
   loadGuideDismissed,
@@ -24,18 +20,24 @@ import {
   type DoorOpenThresholdSec,
   type SoundVolumeLevel,
 } from '../services/appStorage';
+import { SECURE_KEYS, secureSetItem } from '../services/secureStorage';
+import { parseServerUrlInput, type ServerApiScheme } from '../services/serverApiClient';
 import { TOAST_PRIORITY } from '../services/toastQueue';
 import { AppIcons } from '../components/common/AppIcons';
 import { LiveStatusDot } from '../components/common/LiveStatusDot';
-import {
-  SettingToggleRow,
-  SegmentedPillGroup,
-} from '../components/settings/SettingsControls';
+import { SettingToggleRow, SegmentedPillGroup } from '../components/settings/SettingsControls';
 import { TroubleshootCard } from '../components/settings/TroubleshootCard';
 import { radius, spacing } from '@repo/design-tokens';
 
 export const SettingsScreen: React.FC = () => {
-  const { brokerConfig, isConnected, status: brokerStatus, isNetworkOffline, connect, disconnect } = useMqtt();
+  const {
+    brokerConfig,
+    isConnected,
+    status: brokerStatus,
+    isNetworkOffline,
+    connect,
+    disconnect,
+  } = useMqtt();
   const { theme, isDarkMode } = useTheme();
   const { t } = useI18n();
   const {
@@ -47,18 +49,48 @@ export const SettingsScreen: React.FC = () => {
     setSoundVolume,
   } = usePreferences();
   const { triggerFeedback, showToast } = useFeedback();
+  const { hasPin, biometricAvailable, biometricEnabled, setBiometricEnabled } = useAuth();
+  const [showPinChange, setShowPinChange] = useState(false);
+  const {
+    config: serverApiConfig,
+    updateServerApiConfig,
+    saveApiToken,
+    serverAuthRequired,
+  } = useServerApi();
 
   // Broker form state
   const [host, setHost] = useState(brokerConfig.host);
   const [port, setPort] = useState(String(brokerConfig.port));
   const [path, setPath] = useState(brokerConfig.path);
+  // Phase 5F (Task F2): masked MQTT credentials + SSL toggle. The password field is
+  // write-only — an empty field keeps the SecureStore password untouched.
+  const [username, setUsername] = useState(brokerConfig.username ?? '');
+  const [password, setPassword] = useState('');
+  const [useSsl, setUseSsl] = useState(brokerConfig.useSsl);
+  const hasStoredPassword = Boolean(brokerConfig.passwordRef);
+  // Phase 5F (Task F3): Server REST API endpoint + write-only Bearer token field.
+  const [serverUrl, setServerUrl] = useState(serverApiConfig.serverHost ?? '');
+  const [apiToken, setApiToken] = useState('');
+  const hasStoredApiToken = Boolean(serverApiConfig.authTokenRef);
   const [showGuide, setShowGuide] = useState<boolean>(() => !readGuideDismissedSync());
 
   useEffect(() => {
     setHost(brokerConfig.host);
     setPort(String(brokerConfig.port));
     setPath(brokerConfig.path);
-  }, [brokerConfig.host, brokerConfig.port, brokerConfig.path]);
+    setUsername(brokerConfig.username ?? '');
+    setUseSsl(brokerConfig.useSsl);
+  }, [
+    brokerConfig.host,
+    brokerConfig.port,
+    brokerConfig.path,
+    brokerConfig.username,
+    brokerConfig.useSsl,
+  ]);
+
+  useEffect(() => {
+    setServerUrl(serverApiConfig.serverHost ?? '');
+  }, [serverApiConfig.serverHost]);
 
   useEffect(() => {
     let active = true;
@@ -86,10 +118,7 @@ export const SettingsScreen: React.FC = () => {
     const turningOn = !sensoryCfg[key];
     toggleSensoryFlag(key);
     if (turningOn) {
-      triggerFeedback(
-        key === 'soundEnabled' ? 'test_preview' : 'ui_selection',
-        { [key]: true }
-      );
+      triggerFeedback(key === 'soundEnabled' ? 'test_preview' : 'ui_selection', { [key]: true });
     }
   };
 
@@ -121,13 +150,81 @@ export const SettingsScreen: React.FC = () => {
 
   const handleSaveAndConnect = () => {
     triggerFeedback('ui_primary_action');
-    const parsedPort = parseInt(port, 10) || 8083;
-    connect(host.trim(), parsedPort, path.trim());
+    const parsedPort = parseInt(port, 10) || DEFAULT_BROKER_CONFIG.port;
+    void (async () => {
+      // Write-only password field: non-empty input replaces the SecureStore secret.
+      // If the SecureStore write fails, the previous passwordRef stays active so the
+      // user still connects with the last known-good credential.
+      let passwordRef = brokerConfig.passwordRef;
+      if (password.length > 0) {
+        try {
+          await secureSetItem(SECURE_KEYS.MQTT_PASSWORD, password);
+          passwordRef = SECURE_KEYS.MQTT_PASSWORD;
+        } catch {
+          passwordRef = brokerConfig.passwordRef;
+        }
+        setPassword('');
+      }
+      const trimmedUsername = username.trim();
+      connect({
+        host: host.trim(),
+        port: parsedPort,
+        path: path.trim(),
+        useSsl,
+        username: trimmedUsername ? trimmedUsername : undefined,
+        passwordRef,
+      });
+    })();
   };
 
   const handleDisconnect = () => {
     triggerFeedback('ui_selection');
     disconnect();
+  };
+
+  const handleSaveServerApi = () => {
+    triggerFeedback('ui_primary_action');
+    void (async () => {
+      // Paste-friendly: accepts bare host, host:port, or a full URL.
+      const parsed = parseServerUrlInput(serverUrl);
+      updateServerApiConfig({
+        serverHost: parsed.host || undefined,
+        ...(parsed.port !== undefined ? { serverPort: parsed.port } : {}),
+        ...(parsed.scheme ? { scheme: parsed.scheme } : {}),
+      });
+      // Write-only token field: non-empty input replaces the SecureStore secret.
+      // The "Saved" confirmation fires only AFTER the SecureStore write succeeds;
+      // a failed write surfaces an explicit error toast (previous ref stays active).
+      if (apiToken.trim()) {
+        try {
+          await saveApiToken(apiToken);
+          showToast(
+            {
+              type: 'success',
+              priority: TOAST_PRIORITY.ACTION,
+              title: t('cfgApiTokenSavedToastTitle'),
+              description: t('cfgApiTokenSavedToastDesc'),
+              dedupeKey: 'api-token-saved',
+              durationMs: 2600,
+            },
+            'always'
+          );
+        } catch {
+          showToast(
+            {
+              type: 'error',
+              priority: TOAST_PRIORITY.WARNING,
+              title: t('cfgApiTokenSaveFailedTitle'),
+              description: t('cfgApiTokenSaveFailedDesc'),
+              dedupeKey: 'api-token-save-failed',
+              durationMs: 4200,
+            },
+            'always'
+          );
+        }
+        setApiToken('');
+      }
+    })();
   };
 
   const cardSurfaceStyle = {
@@ -164,9 +261,7 @@ export const SettingsScreen: React.FC = () => {
       >
         {/* Header */}
         <View style={styles.header}>
-          <Text style={[styles.title, { color: theme.textPrimary }]}>
-            {t('settingsTitle')}
-          </Text>
+          <Text style={[styles.title, { color: theme.textPrimary }]}>{t('settingsTitle')}</Text>
           <Text style={[styles.subtitle, { color: theme.textSecondary }]}>
             {t('settingsSubtitle')}
           </Text>
@@ -191,11 +286,7 @@ export const SettingsScreen: React.FC = () => {
             >
               <LiveStatusDot
                 status={
-                  isConnected
-                    ? 'online'
-                    : brokerStatus === 'CONNECTING'
-                    ? 'warning'
-                    : 'offline'
+                  isConnected ? 'online' : brokerStatus === 'CONNECTING' ? 'warning' : 'offline'
                 }
                 size={8}
               />
@@ -206,18 +297,18 @@ export const SettingsScreen: React.FC = () => {
                     color: isConnected
                       ? '#6ae6bd'
                       : brokerStatus === 'CONNECTING'
-                      ? '#F59E0B'
-                      : '#f58f8f',
+                        ? '#F59E0B'
+                        : '#f58f8f',
                   },
                 ]}
               >
                 {isNetworkOffline
                   ? t('statusPausedOffline')
                   : brokerStatus === 'CONNECTING'
-                  ? t('statusConnecting')
-                  : isConnected
-                  ? t('statusOnline')
-                  : t('statusOffline')}
+                    ? t('statusConnecting')
+                    : isConnected
+                      ? t('statusOnline')
+                      : t('statusOffline')}
               </Text>
             </View>
           </View>
@@ -247,7 +338,7 @@ export const SettingsScreen: React.FC = () => {
                 value={port}
                 onChangeText={setPort}
                 keyboardType="numeric"
-                placeholder="8083"
+                placeholder="8084"
                 placeholderTextColor={theme.textMuted}
               />
             </View>
@@ -265,6 +356,49 @@ export const SettingsScreen: React.FC = () => {
                 autoCapitalize="none"
               />
             </View>
+          </View>
+
+          {/* Phase 5F (Task F2): WSS toggle — mirrors stored useSsl, applied on Save & Connect */}
+          <SettingToggleRow
+            title={t('cfgSslToggleTitle')}
+            subtitle={t('cfgSslToggleSub')}
+            value={useSsl}
+            onToggle={() => {
+              triggerFeedback('ui_selection');
+              setUseSsl((v) => !v);
+            }}
+          />
+
+          {/* Phase 5F (Task F2): masked MQTT credentials (EMQX auth) */}
+          <View style={styles.formGroup}>
+            <Text style={[styles.inputLabel, { color: theme.textSecondary }]}>
+              {t('cfgUsernameLabel')}
+            </Text>
+            <TextInput
+              style={inputStyle}
+              value={username}
+              onChangeText={setUsername}
+              placeholder="emqx_app_user"
+              placeholderTextColor={theme.textMuted}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+          </View>
+
+          <View style={styles.formGroup}>
+            <Text style={[styles.inputLabel, { color: theme.textSecondary }]}>
+              {t('cfgPasswordLabel')}
+            </Text>
+            <TextInput
+              style={inputStyle}
+              value={password}
+              onChangeText={setPassword}
+              secureTextEntry
+              placeholder={hasStoredPassword ? t('cfgPasswordSavedPlaceholder') : ''}
+              placeholderTextColor={theme.textMuted}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
           </View>
 
           <View style={styles.actionBtnRow}>
@@ -292,14 +426,18 @@ export const SettingsScreen: React.FC = () => {
                   styles.secondaryBtn,
                   {
                     flex: 1,
-                    backgroundColor: isDarkMode ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)',
+                    backgroundColor: isDarkMode
+                      ? 'rgba(255, 255, 255, 0.08)'
+                      : 'rgba(0, 0, 0, 0.05)',
                     borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.15)' : 'rgba(0, 0, 0, 0.12)',
                   },
                 ]}
                 onPress={handleDisconnect}
                 activeOpacity={0.8}
               >
-                <Text style={[styles.secondaryBtnText, { color: isDarkMode ? '#FFFFFF' : '#111216' }]}>
+                <Text
+                  style={[styles.secondaryBtnText, { color: isDarkMode ? '#FFFFFF' : '#111216' }]}
+                >
                   {t('btnDisconnect')}
                 </Text>
               </TouchableOpacity>
@@ -307,7 +445,157 @@ export const SettingsScreen: React.FC = () => {
           </View>
         </View>
 
-        {/* Section 2: Setup Guide */}
+        {/* Section 2: Server REST API endpoint + Bearer token (Phase 5F — Task F3) */}
+        <View style={[styles.sectionCard, cardSurfaceStyle]}>
+          <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>
+            {t('cfgServerHeader')}
+          </Text>
+
+          {serverAuthRequired && (
+            <View
+              style={[
+                styles.authRequiredBanner,
+                {
+                  backgroundColor: isDarkMode
+                    ? 'rgba(239, 68, 68, 0.14)'
+                    : 'rgba(239, 68, 68, 0.08)',
+                  borderColor: 'rgba(239, 68, 68, 0.35)',
+                },
+              ]}
+            >
+              <Text style={[styles.authRequiredTitle, { color: '#EF4444' }]}>
+                {t('cfgAuthRequiredTitle')}
+              </Text>
+              <Text style={[styles.authRequiredDesc, { color: theme.textSecondary }]}>
+                {t('cfgAuthRequiredDesc')}
+              </Text>
+            </View>
+          )}
+
+          <View style={styles.formGroup}>
+            <Text style={[styles.inputLabel, { color: theme.textSecondary }]}>
+              {t('cfgServerUrlLabel')}
+            </Text>
+            <TextInput
+              style={inputStyle}
+              value={serverUrl}
+              onChangeText={setServerUrl}
+              placeholder={brokerConfig.host}
+              placeholderTextColor={theme.textMuted}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+          </View>
+
+          <SegmentedPillGroup
+            title={t('cfgServerSchemeLabel')}
+            options={[
+              { key: 'http' as ServerApiScheme, label: t('cfgServerSchemeHttp') },
+              { key: 'https' as ServerApiScheme, label: t('cfgServerSchemeHttps') },
+            ]}
+            selected={serverApiConfig.scheme}
+            onSelect={(scheme) => {
+              triggerFeedback('ui_selection');
+              updateServerApiConfig({ scheme });
+            }}
+          />
+
+          <View style={styles.formGroup}>
+            <Text style={[styles.inputLabel, { color: theme.textSecondary }]}>
+              {t('cfgApiTokenLabel')}
+            </Text>
+            <TextInput
+              style={inputStyle}
+              value={apiToken}
+              onChangeText={setApiToken}
+              secureTextEntry
+              placeholder={hasStoredApiToken ? t('cfgApiTokenSavedPlaceholder') : ''}
+              placeholderTextColor={theme.textMuted}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+          </View>
+
+          <TouchableOpacity
+            style={[
+              styles.secondaryBtn,
+              {
+                backgroundColor: isDarkMode ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)',
+                borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.15)' : 'rgba(0, 0, 0, 0.12)',
+              },
+            ]}
+            onPress={handleSaveServerApi}
+            activeOpacity={0.8}
+          >
+            <Text style={[styles.secondaryBtnText, { color: isDarkMode ? '#FFFFFF' : '#111216' }]}>
+              {t('btnSaveServerApi')}
+            </Text>
+          </TouchableOpacity>
+        </View>
+
+        {/* Section 2b: App Security — PIN + biometric unlock (Phase 5G — Task G2) */}
+        <View style={[styles.sectionCard, cardSurfaceStyle]}>
+          <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>
+            {t('securityHeader')}
+          </Text>
+          <Text
+            style={[styles.sectionSub, { color: theme.textSecondary, marginBottom: spacing.sm }]}
+          >
+            {hasPin ? t('securityPinSetLabel') : t('securityPinMissingLabel')}
+          </Text>
+
+          {showPinChange ? (
+            <PinEnrollmentForm
+              mode={hasPin ? 'change' : 'enroll'}
+              onDone={(enrolled) => {
+                setShowPinChange(false);
+                if (enrolled) {
+                  triggerFeedback('gateway_unlock');
+                  showToast({
+                    type: 'success',
+                    // Phase G H2: with an existing PIN the form verified the
+                    // current one first — report it as a CHANGE, not a first set.
+                    title: t(hasPin ? 'securityChangePinBtn' : 'authSetPinTitle'),
+                    description: t(hasPin ? 'securityPinChangedLabel' : 'securityPinSetLabel'),
+                    priority: TOAST_PRIORITY.ACTION,
+                  });
+                }
+              }}
+            />
+          ) : (
+            <TouchableOpacity
+              style={[
+                styles.secondaryBtn,
+                {
+                  backgroundColor: isDarkMode ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)',
+                  borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.15)' : 'rgba(0, 0, 0, 0.12)',
+                },
+              ]}
+              onPress={() => setShowPinChange(true)}
+              activeOpacity={0.8}
+            >
+              <Text
+                style={[styles.secondaryBtnText, { color: isDarkMode ? '#FFFFFF' : '#111216' }]}
+              >
+                {hasPin ? t('securityChangePinBtn') : t('authSetPinTitle')}
+              </Text>
+            </TouchableOpacity>
+          )}
+
+          {biometricAvailable ? (
+            <SettingToggleRow
+              title={t('authBiometricTitle')}
+              subtitle={t('authBiometricSub')}
+              value={biometricEnabled}
+              onToggle={() => {
+                triggerFeedback('ui_selection');
+                setBiometricEnabled(!biometricEnabled);
+              }}
+            />
+          ) : null}
+        </View>
+
+        {/* Section 3: Setup Guide */}
         {showGuide ? (
           <View
             style={[
@@ -332,7 +620,9 @@ export const SettingsScreen: React.FC = () => {
 
         {/* Section 3: Notification Strategy (All 8 Options + Configurable Door Open Threshold) */}
         <View style={[styles.sectionCard, cardSurfaceStyle]}>
-          <Text style={[styles.sectionTitle, { color: theme.textPrimary, marginBottom: spacing.md }]}>
+          <Text
+            style={[styles.sectionTitle, { color: theme.textPrimary, marginBottom: spacing.md }]}
+          >
             {t('notifHeader')}
           </Text>
 
@@ -365,7 +655,9 @@ export const SettingsScreen: React.FC = () => {
             onToggle={() => handleToggleNotif('brokerStatus')}
           />
 
-          <Text style={[styles.groupSubtitle, { color: theme.textSecondary, marginTop: spacing.md }]}>
+          <Text
+            style={[styles.groupSubtitle, { color: theme.textSecondary, marginTop: spacing.md }]}
+          >
             {t('notifSubGroupSecurity')}
           </Text>
           <SettingToggleRow
@@ -424,7 +716,9 @@ export const SettingsScreen: React.FC = () => {
           <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>
             {t('sensoryHeader')}
           </Text>
-          <Text style={[styles.sectionSub, { color: theme.textSecondary, marginBottom: spacing.sm }]}>
+          <Text
+            style={[styles.sectionSub, { color: theme.textSecondary, marginBottom: spacing.sm }]}
+          >
             {t('sensorySub')}
           </Text>
 
@@ -463,7 +757,9 @@ export const SettingsScreen: React.FC = () => {
           <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>
             {t('whitelistHeader')}
           </Text>
-          <Text style={[styles.sectionSub, { color: theme.textSecondary, marginBottom: spacing.md }]}>
+          <Text
+            style={[styles.sectionSub, { color: theme.textSecondary, marginBottom: spacing.md }]}
+          >
             {t('whitelistDesc')}
           </Text>
 
@@ -682,5 +978,20 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#10B981',
     marginTop: 1,
+  },
+  authRequiredBanner: {
+    borderRadius: radius.md,
+    borderWidth: 1,
+    padding: spacing.sm,
+    marginBottom: spacing.sm,
+  },
+  authRequiredTitle: {
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  authRequiredDesc: {
+    fontSize: 11,
+    lineHeight: 15,
+    marginTop: 2,
   },
 });
