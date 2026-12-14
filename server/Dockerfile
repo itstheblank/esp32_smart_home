@@ -33,9 +33,11 @@ USER appuser
 # Expose web dashboard port
 EXPOSE 5000
 
-# Health check: the /api/info endpoint must respond over loopback
+# Health check: /api/health stays open without a token even in the hardened
+# profile (Phase 5C), so the loopback probe keeps working while the
+# broker-info API is Bearer-gated.
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
-    CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/api/info', timeout=4)" || exit 1
+    CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/api/health', timeout=4)" || exit 1
 
 # Run web service (entrypoint seeds /app/data/rules.json if missing)
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]

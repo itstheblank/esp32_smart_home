@@ -20,6 +20,7 @@ test_api_controller.py) with mocked MQTT; everything shuts down cleanly.
 """
 
 import base64
+import http.client
 import json
 import os
 import re
@@ -76,7 +77,10 @@ def _entry(device="LIGHT", dev_id=1, action="ON", data=None):
     }
 
 
-def _make_handler_class(auth_token="", cors_allowed_origins="*", send_command=None, rfid_store=None):
+def _make_handler_class(
+    auth_token="", cors_allowed_origins="*", send_command=None, rfid_store=None,
+    security_profile="legacy",
+):
     log_store = LogStore(max_history=50)
     mqtt = MagicMock()
     mqtt.broker_host = "127.0.0.1"
@@ -94,6 +98,7 @@ def _make_handler_class(auth_token="", cors_allowed_origins="*", send_command=No
             "rfid_store": rfid_store,
             "auth_token": auth_token,
             "cors_allowed_origins": cors_allowed_origins,
+            "security_profile": security_profile,
         },
     )
     return handler_cls, log_store, mqtt
@@ -116,13 +121,14 @@ def _stop_server(server, thread):
 
 @pytest.fixture(scope="module")
 def auth_api(tmp_path_factory):
-    """Live server with Bearer token auth + CORS origin allowlist enabled."""
+    """Live hardened-profile server with Bearer token auth + CORS allowlist."""
     tmp = tmp_path_factory.mktemp("auth_rules")
     rfid_store = RfidWhitelistStore(rfid_file=str(tmp / "rfid.json"))
     handler_cls, log_store, mqtt = _make_handler_class(
         auth_token=TEST_TOKEN,
         cors_allowed_origins=f"{OTHER_ORIGIN},https://app.example.com",
         rfid_store=rfid_store,
+        security_profile="hardened",
     )
     rule_engine = RuleEngine(
         mqtt_service=mqtt,
@@ -285,17 +291,133 @@ class TestAuthEnabledWriteEndpoints:
         )
         assert status == 200
 
-    def test_get_endpoints_stay_open_without_token(self, auth_api):
-        auth_api["log_store"].add_log(_entry())
-        for path in ("/", "/api/info", "/api/logs", "/api/rules", "/api/rules/events", "/api/rfid"):
-            status, _, _ = _request(auth_api["base"], path)
-            assert status == 200, f"GET {path} must not require a token"
-
     def test_api_info_keeps_exact_contract(self, auth_api):
-        status, _, body = _request(auth_api["base"], "/api/info")
+        status, _, body = _request(
+            auth_api["base"], "/api/info", headers=_bearer(TEST_TOKEN)
+        )
         assert status == 200
         # Exact equality: /api/info must never grow new keys (Task 4 constraint).
         assert json.loads(body) == {"broker": "127.0.0.1", "port": 1883, "connected": True}
+
+
+# ---------------------------------------------------------------------------
+# Phase 5C — Task C2: profile-parametrized GET/HEAD gating + /api/health
+# ---------------------------------------------------------------------------
+
+# Read-only API endpoints that must require Bearer auth under the hardened
+# profile (SSE /api/stream covered separately: token must be validated before
+# the stream loop starts).
+HARDENED_GATED_GET_PATHS = (
+    "/api/info",
+    "/api/logs",
+    "/api/rules",
+    "/api/rules/events",
+    "/api/rfid",
+    "/api/stats/energy",
+)
+
+SERVER_DOCKERFILE = REPO_ROOT / "server" / "Dockerfile"
+
+
+def _sse_handshake(base, path, headers=None):
+    """Performs an SSE GET and returns (status, headers) without reading the body.
+
+    The server keeps the stream open (heartbeats every 15s), so the response
+    body must never be consumed by tests; closing the socket triggers the
+    handler's BrokenPipeError cleanup path.
+    """
+    port = int(base.rsplit(":", 1)[1])
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.request("GET", path, headers=headers or {})
+        resp = conn.getresponse()
+        result = (resp.status, dict(resp.getheaders()))
+        # Release the socket fd held by the response reader so the server
+        # side actually sees the disconnect (and its SSE slot is freed).
+        resp.close()
+        return result
+    finally:
+        conn.close()
+
+
+class TestHardenedGetGating:
+    """Task C2: under the hardened profile, read APIs require Bearer auth."""
+
+    def test_gated_gets_are_401_without_token_in_hardened(self, auth_api):
+        auth_api["log_store"].add_log(_entry())
+        for path in HARDENED_GATED_GET_PATHS:
+            status, headers, body = _request(auth_api["base"], path)
+            assert status == 401, f"GET {path} must require a token in hardened"
+            assert headers.get("WWW-Authenticate") == 'Bearer realm="SmartHome"'
+            assert json.loads(body)["message"] == "Unauthorized"
+
+    def test_gated_gets_are_200_with_token_in_hardened(self, auth_api):
+        auth_api["log_store"].add_log(_entry())
+        for path in HARDENED_GATED_GET_PATHS:
+            status, _, _ = _request(
+                auth_api["base"], path, headers=_bearer(TEST_TOKEN)
+            )
+            assert status == 200, f"GET {path} must succeed with a valid token"
+
+    def test_sse_cold_join_is_401_without_token_in_hardened(self, auth_api):
+        """The token must be validated BEFORE entering the SSE stream loop."""
+        status, headers, body = _request(auth_api["base"], "/api/stream")
+        assert status == 401
+        assert headers.get("Content-Type") == "application/json"
+        assert json.loads(body)["message"] == "Unauthorized"
+
+    def test_sse_with_token_starts_stream_in_hardened(self, auth_api):
+        status, headers = _sse_handshake(
+            auth_api["base"], "/api/stream", headers=_bearer(TEST_TOKEN)
+        )
+        assert status == 200
+        assert headers.get("Content-Type") == "text/event-stream"
+
+    def test_head_gated_endpoint_is_401_without_token_in_hardened(self, auth_api):
+        status, _, _ = _request(auth_api["base"], "/api/logs", method="HEAD")
+        assert status == 401
+
+
+class TestHardenedAlwaysOpenEndpoints:
+    """Task C2: dashboard/static/health/auth-status stay reachable in hardened."""
+
+    @pytest.mark.parametrize(
+        "path", ["/", "/rules", "/static/css/style.css", "/api/health", "/api/auth/status"]
+    )
+    def test_open_without_token_in_hardened(self, auth_api, path):
+        status, _, _ = _request(auth_api["base"], path)
+        assert status == 200, f"{path} must stay reachable without a token"
+
+    def test_health_reports_no_broker_internals(self, auth_api):
+        status, _, body = _request(auth_api["base"], "/api/health")
+        assert status == 200
+        payload = json.loads(body)
+        assert payload["connected"] is True
+        assert "broker" not in payload, "health must not disclose broker topology"
+        assert "port" not in payload, "health must not disclose broker topology"
+
+    def test_legacy_profile_keeps_gets_open_without_token(self, open_api):
+        # Legacy escape hatch: today's behaviour, GETs stay open.
+        open_api["log_store"].add_log(_entry())
+        for path in (*HARDENED_GATED_GET_PATHS, "/"):
+            status, _, _ = _request(open_api["base"], path)
+            assert status == 200, f"GET {path} must stay open in legacy"
+
+    def test_legacy_sse_stays_open_without_token(self, open_api):
+        status, headers = _sse_handshake(open_api["base"], "/api/stream")
+        assert status == 200
+        assert headers.get("Content-Type") == "text/event-stream"
+
+
+class TestHealthEndpointContract:
+    def test_dockerfile_healthcheck_targets_health_endpoint(self):
+        dockerfile = SERVER_DOCKERFILE.read_text(encoding="utf-8")
+        assert "http://127.0.0.1:5000/api/health" in dockerfile, (
+            "HEALTHCHECK must probe the always-open /api/health endpoint"
+        )
+        assert "/api/info" not in dockerfile, (
+            "HEALTHCHECK must not depend on the auth-gated /api/info endpoint"
+        )
 
 
 class TestAuthStatusEndpoint:
@@ -336,7 +458,8 @@ class TestCorsOriginPolicy:
 
     def test_allowlisted_origin_gets_exact_origin_back(self, auth_api):
         status, headers, _ = _request(
-            auth_api["base"], "/api/logs", headers={"Origin": OTHER_ORIGIN}
+            auth_api["base"], "/api/logs",
+            headers={"Origin": OTHER_ORIGIN, **_bearer(TEST_TOKEN)},
         )
         assert status == 200
         assert headers.get("Access-Control-Allow-Origin") == OTHER_ORIGIN
@@ -344,13 +467,16 @@ class TestCorsOriginPolicy:
 
     def test_non_allowlisted_origin_gets_no_cors_header(self, auth_api):
         status, headers, _ = _request(
-            auth_api["base"], "/api/logs", headers={"Origin": EVIL_ORIGIN}
+            auth_api["base"], "/api/logs",
+            headers={"Origin": EVIL_ORIGIN, **_bearer(TEST_TOKEN)},
         )
-        assert status == 200  # read endpoints stay reachable...
+        assert status == 200  # read endpoints stay reachable with a token...
         assert "Access-Control-Allow-Origin" not in headers  # ...but not CORS-readable
 
     def test_request_without_origin_gets_no_cors_header_under_allowlist(self, auth_api):
-        status, headers, _ = _request(auth_api["base"], "/api/logs")
+        status, headers, _ = _request(
+            auth_api["base"], "/api/logs", headers=_bearer(TEST_TOKEN)
+        )
         assert status == 200
         assert "Access-Control-Allow-Origin" not in headers
 

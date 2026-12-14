@@ -1,6 +1,9 @@
 // Keep in sync with MAX_LOG_HISTORY in server/config.py: caps the initial
 // dashboard fetch so a full SQLite history (10k+ rows) is never re-rendered.
 const INITIAL_LOG_LIMIT = 300;
+// Delay before reconnecting the SSE stream after a non-401 failure (network
+// error or a server-side close). 401 responses NEVER schedule a reconnect.
+const STREAM_RECONNECT_MS = 5000;
 
 let logs = [];
 
@@ -49,19 +52,175 @@ function withAuthHeaders(headers) {
   return headers;
 }
 
+// Phase 5C (review H1): Bearer-attached headers for gated GETs and the SSE
+// stream. The token is sent only in this header — never in a URL.
+function authHeaders(extra) {
+  return withAuthHeaders(Object.assign({ Accept: "application/json" }, extra || {}));
+}
+
 // fetch() wrapper for write requests: attaches the stored Bearer token when
 // present and re-prompts once on HTTP 401 before retrying the request.
+// (Dashboard-specific: a fresh token also resumes the held SSE stream and
+// gated reads; rules.js keeps the simpler shared version of this helper.)
 async function fetchWrite(url, options) {
   options.headers = withAuthHeaders(options.headers || {});
   let res = await fetch(url, options);
   if (res.status === 401) {
     const token = await ensureApiToken(true);
     if (token) {
+      // A usable token now exists: resume any gated reads/stream that were
+      // held while the dashboard had no token (Phase 5C, review H1).
+      authHold = gateHoldActive();
+      if (!authHold) connectStream();
       options.headers["Authorization"] = "Bearer " + token;
       res = await fetch(url, options);
     }
   }
   return res;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 5C (review H1): hardened-mode auth flow.
+// On startup the dashboard asks /api/auth/status whether the server gates
+// reads behind Bearer auth. While auth is required and no token is stored,
+// gated work (SSE stream, /api/info, /api/logs) is HELD — never retried in a
+// loop — and the token prompt happens once per failure episode. On a 401 the
+// stale token is dropped, the user is prompted once, and the caller retries
+// at most once with the fresh token.
+// ---------------------------------------------------------------------------
+let authRequired = false;       // /api/auth/status said reads are Bearer-gated
+let authHold = false;           // true while gated reads/stream wait for a token
+let tokenPromptPromise = null;  // dedupes concurrent 401 handlers to one prompt
+let sseController = null;       // aborts a superseded stream connection
+
+function hasApiToken() {
+  return !!getApiToken();
+}
+
+function gateHoldActive() {
+  return authRequired && !hasApiToken();
+}
+
+function setSseStatus(text) {
+  const el = document.getElementById("sseStatus");
+  if (el) el.innerText = text;
+}
+
+function setAuthBadgeOffline() {
+  const badge = document.getElementById("statusBadge");
+  if (badge) {
+    badge.className = "badge badge-offline";
+    badge.innerText = "Auth Required";
+  }
+}
+
+async function detectAuthRequirement() {
+  try {
+    const res = await fetch("/api/auth/status");
+    if (res.ok) {
+      const status = await res.json().catch(() => ({}));
+      authRequired = !!status.authRequired;
+    }
+  } catch (e) {
+    authRequired = false;
+  }
+}
+
+// Drop the stale token and prompt once. Concurrent 401 handlers share one
+// prompt; callers retry at most once with the returned token or hold.
+async function promptForFreshToken() {
+  if (!tokenPromptPromise) {
+    tokenPromptPromise = ensureApiToken(true).finally(() => {
+      tokenPromptPromise = null;
+    });
+  }
+  const token = await tokenPromptPromise;
+  authHold = gateHoldActive();
+  return token;
+}
+
+async function connectStream(retried) {
+  if (gateHoldActive()) {
+    setSseStatus("Paused: token required");
+    return;
+  }
+  if (sseController) {
+    try { sseController.abort(); } catch (e) {}
+  }
+  const controller = new AbortController();
+  sseController = controller;
+  try {
+    // fetch() instead of EventSource (review H1): EventSource cannot send
+    // headers, so in hardened mode it would 401-reconnect forever. With
+    // fetch the `Authorization: Bearer <token>` header is sent and the
+    // token never leaks into a URL.
+    const res = await fetch("/api/stream", {
+      headers: authHeaders({ Accept: "text/event-stream" }),
+      signal: controller.signal,
+    });
+    if (res.status === 401) {
+      // Stale or missing token: drop it, prompt once, retry at most once —
+      // a 401 never schedules the automatic reconnect loop.
+      if (retried) {
+        setSseStatus("Paused: token required");
+        return;
+      }
+      const token = await promptForFreshToken();
+      if (token) {
+        connectStream(true);
+      } else {
+        setSseStatus("Paused: token required");
+      }
+      return;
+    }
+    if (!res.ok || !res.body) {
+      setSseStatus("Reconnecting...");
+      setTimeout(connectStream, STREAM_RECONNECT_MS);
+      return;
+    }
+    setSseStatus("Live");
+    await readStreamEvents(res.body);
+    // The server closed the stream cleanly: reconnect after a pause.
+    setSseStatus("Reconnecting...");
+    setTimeout(connectStream, STREAM_RECONNECT_MS);
+  } catch (err) {
+    if (controller.signal.aborted) return; // superseded by a newer stream
+    setSseStatus("Reconnecting...");
+    setTimeout(connectStream, STREAM_RECONNECT_MS);
+  }
+}
+
+async function readStreamEvents(body) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let boundary;
+    while ((boundary = buffer.indexOf("\n\n")) !== -1) {
+      const frame = buffer.slice(0, boundary);
+      buffer = buffer.slice(boundary + 2);
+      const data = frame
+        .split("\n")
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice(5).trimStart())
+        .join("\n");
+      if (data) handleStreamEntry(data);
+    }
+  }
+}
+
+function handleStreamEntry(raw) {
+  try {
+    const entry = JSON.parse(raw);
+    logs.unshift(entry);
+    if (logs.length > INITIAL_LOG_LIMIT) logs.pop();
+    renderLogs();
+  } catch (err) {
+    console.error("SSE parse error:", err);
+  }
 }
 
 function esc(str) {
@@ -183,10 +342,25 @@ function renderLogs() {
   }).join('');
 }
 
-async function refreshInfo() {
+async function refreshInfo(retried) {
   const badge = document.getElementById("statusBadge");
+  if (gateHoldActive()) {
+    setAuthBadgeOffline();
+    return;
+  }
   try {
-    const res = await fetch("/api/info");
+    const res = await fetch("/api/info", { headers: authHeaders() });
+    if (res.status === 401) {
+      // Stale token: prompt once and retry at most once (never a loop).
+      if (retried) {
+        setAuthBadgeOffline();
+        return;
+      }
+      const token = await promptForFreshToken();
+      if (token) await refreshInfo(true);
+      else setAuthBadgeOffline();
+      return;
+    }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const info = await res.json();
     document.getElementById("brokerInfo").innerText = `${info.broker}:${info.port}`;
@@ -203,44 +377,43 @@ async function refreshInfo() {
   }
 }
 
-function initSSE() {
-  const evtSource = new EventSource("/api/stream");
-  const sseStatus = document.getElementById("sseStatus");
-
-  evtSource.onopen = () => {
-    if (sseStatus) sseStatus.innerText = "Live";
-    refreshInfo();
-  };
-
-  evtSource.onerror = () => {
-    if (sseStatus) sseStatus.innerText = "Reconnecting...";
-  };
-
-  evtSource.onmessage = (event) => {
-    try {
-      const entry = JSON.parse(event.data);
-      logs.unshift(entry);
-      if (logs.length > 300) logs.pop();
-      renderLogs();
-    } catch (err) {
-      console.error("SSE parse error:", err);
-    }
-  };
-}
-
-window.onload = async () => {
-  initSSE();
-  await refreshInfo();
-  setInterval(refreshInfo, 5000);
-
+async function loadInitialLogs(retried) {
+  if (gateHoldActive()) return;
   try {
-    const res = await fetch(`/api/logs?limit=${INITIAL_LOG_LIMIT}`);
+    const res = await fetch(`/api/logs?limit=${INITIAL_LOG_LIMIT}`, {
+      headers: authHeaders(),
+    });
+    if (res.status === 401) {
+      // Stale token: prompt once and retry at most once (never a loop).
+      if (retried) return;
+      const token = await promptForFreshToken();
+      if (token) await loadInitialLogs(true);
+      return;
+    }
     if (res.ok) {
       const data = await res.json();
-      if (Array.isArray(data)) {
+      if (Array.isArray(data) && logs.length === 0) {
+        // Never clobber entries the live stream already delivered while
+        // this history fetch was in flight.
         logs = data;
         renderLogs();
       }
     }
   } catch (e) {}
+}
+
+window.onload = async () => {
+  await detectAuthRequirement();
+  if (gateHoldActive()) {
+    // Prompt BEFORE issuing any authenticated read or opening the stream.
+    const token = await promptForFreshToken();
+    if (!token) {
+      setAuthBadgeOffline();
+      setSseStatus("Paused: token required");
+    }
+  }
+  connectStream();
+  await refreshInfo();
+  setInterval(refreshInfo, 5000);
+  await loadInitialLogs();
 };

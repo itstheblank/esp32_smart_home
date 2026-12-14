@@ -6,6 +6,7 @@ RuleEngine uses a tmp_path rules.json so tracked data/rules.json is never
 dirtied. The server is shut down cleanly in fixture teardown.
 """
 
+import http.client
 import json
 import threading
 import urllib.error
@@ -88,13 +89,15 @@ def api(tmp_path_factory):
             timer.cancel()
 
 
-def _request(base, path, method="GET", body=None):
+def _request(base, path, method="GET", body=None, headers=None):
     req = urllib.request.Request(base + path, method=method)
     data = None
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         req.add_header("Content-Type", "application/json")
         req.add_header("Content-Length", str(len(data)))
+    for key, value in (headers or {}).items():
+        req.add_header(key, value)
     try:
         with urllib.request.urlopen(req, data=data, timeout=5) as resp:
             return resp.status, dict(resp.headers), resp.read()
@@ -443,3 +446,85 @@ class TestConcurrentRequests:
         assert not any(t.is_alive() for t in threads)
         assert results and all(s == 200 for s in results)
         assert len(results) == 60
+
+
+# ---------------------------------------------------------------------------
+# Phase 5C — Task C2: SSE 401 cold-join under the hardened profile
+# ---------------------------------------------------------------------------
+
+SSE_TEST_TOKEN = "sse-cold-join-token"
+
+
+@pytest.fixture(scope="module")
+def hardened_sse_api(tmp_path_factory):
+    """Live hardened-profile server with a token, for SSE cold-join tests."""
+    tmp_path_factory.mktemp("sse_hardened")
+    log_store = LogStore(max_history=50)
+    mqtt = MagicMock()
+    mqtt.broker_host = "127.0.0.1"
+    mqtt.broker_port = 1883
+    mqtt.connected = True
+    Handler = type("HardenedSseController", (ApiController,), {
+        "log_store": log_store,
+        "mqtt_service": mqtt,
+        "rule_engine": None,
+        "auth_token": SSE_TEST_TOKEN,
+        "security_profile": "hardened",
+    })
+    server = ThreadedHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield {"base": f"http://127.0.0.1:{port}", "log_store": log_store}
+    server.shutdown()
+    server.server_close()
+    thread.join(timeout=5)
+    assert not thread.is_alive()
+
+
+def _sse_handshake(base, headers=None):
+    """SSE GET returning (status, headers) without consuming the stream body."""
+    port = int(base.rsplit(":", 1)[1])
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.request("GET", "/api/stream", headers=headers or {})
+        resp = conn.getresponse()
+        result = (resp.status, dict(resp.getheaders()))
+        # Release the socket fd held by the response reader so the server
+        # side actually sees the disconnect (and its SSE slot is freed).
+        resp.close()
+        return result
+    finally:
+        conn.close()
+
+
+class TestSseColdJoinHardened:
+    """GET /api/stream must validate the token BEFORE entering the stream loop.
+
+    Cold-join = a brand new client connection: no token → immediate 401 JSON
+    (no event-stream headers, no hanging request); valid token → the SSE
+    handshake completes with 200 + text/event-stream.
+    """
+
+    def test_sse_cold_join_without_token_is_immediate_401(self, hardened_sse_api):
+        status, headers, body = _request(hardened_sse_api["base"], "/api/stream")
+        assert status == 401
+        assert headers["Content-Type"] == "application/json"
+        assert headers.get("WWW-Authenticate") == 'Bearer realm="SmartHome"'
+        assert json.loads(body)["message"] == "Unauthorized"
+
+    def test_sse_cold_join_with_wrong_token_is_401(self, hardened_sse_api):
+        status, _, _ = _request(
+            hardened_sse_api["base"], "/api/stream",
+            headers={"Authorization": "Bearer wrong"},
+        )
+        assert status == 401
+
+    def test_sse_cold_join_with_token_completes_handshake(self, hardened_sse_api):
+        status, headers = _sse_handshake(
+            hardened_sse_api["base"],
+            headers={"Authorization": f"Bearer {SSE_TEST_TOKEN}"},
+        )
+        assert status == 200
+        assert headers["Content-Type"] == "text/event-stream"
+        assert headers.get("Cache-Control") == "no-cache"

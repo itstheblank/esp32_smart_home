@@ -374,8 +374,9 @@ class TestEnergyApiEndpoint:
 
         assert status == 200
         assert headers["Content-Type"].startswith("application/json")
-        # CORS: the mobile app (different origin) consumes the REST API.
-        assert headers.get("Access-Control-Allow-Origin") == "*"
+        # CORS (Phase 5C - Task C3): the default is NO cross-origin allowed;
+        # the mobile/web origin must be explicitly allowlisted in deployment.
+        assert "Access-Control-Allow-Origin" not in headers
         data = json.loads(body)
         assert data["hasData"] is True
         assert data["windowHours"] == 24.0

@@ -305,21 +305,52 @@ class TestRfidApi:
 
 
 class TestCorsHeaders:
-    def test_options_preflight(self, api):
+    """Phase 5C (Task C3): CORS defaults to NO cross-origin allowed; the
+    wildcard is an explicit legacy opt-in."""
+
+    def test_options_preflight_has_no_origin_header_by_default(self, api):
         status, headers, body = _request(api["base"], "/api/rfid", method="OPTIONS")
         assert status == 204
         assert body == b""
-        assert headers["Access-Control-Allow-Origin"] == "*"
+        assert "Access-Control-Allow-Origin" not in headers
         assert headers["Access-Control-Allow-Methods"] == "GET, POST, PUT, DELETE, OPTIONS"
         assert headers["Access-Control-Allow-Headers"] == "Content-Type, Authorization"
 
-    def test_json_responses_carry_cors_header(self, api):
+    def test_json_responses_carry_no_cors_header_by_default(self, api):
         for path in ("/api/rfid", "/api/info"):
             status, headers, _ = _request(api["base"], path)
             assert status in (200, 503)
-            assert headers.get("Access-Control-Allow-Origin") == "*"
+            assert "Access-Control-Allow-Origin" not in headers
 
-    def test_error_responses_carry_cors_header(self, api):
+    def test_error_responses_carry_no_cors_header_by_default(self, api):
         status, headers, _ = _request(api["base"], "/api/rfid", method="POST", body=_spec(uid="bad!"))
         assert status == 400
+        assert "Access-Control-Allow-Origin" not in headers
+
+    @pytest.fixture
+    def wildcard_api(self, tmp_path):
+        """Legacy-style handler with an explicit CORS_ALLOWED_ORIGINS="*"."""
+        store = RfidWhitelistStore(rfid_file=str(tmp_path / "rfid.json"))
+        mqtt = MagicMock()
+        mqtt.broker_host = "127.0.0.1"
+        mqtt.broker_port = 1883
+        mqtt.connected = True
+        Handler = type(
+            "WildcardRfidApiController",
+            (ApiController,),
+            {"rfid_store": store, "mqtt_service": mqtt, "cors_allowed_origins": "*"},
+        )
+        server = ThreadedHTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        yield {"base": f"http://127.0.0.1:{port}"}
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+
+    def test_explicit_wildcard_opt_in_carry_cors_header(self, wildcard_api):
+        status, headers, _ = _request(wildcard_api["base"], "/api/rfid")
+        assert status == 200
         assert headers.get("Access-Control-Allow-Origin") == "*"

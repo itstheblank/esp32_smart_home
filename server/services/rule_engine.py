@@ -1,14 +1,15 @@
 import copy
+import http.client
 import ipaddress
 import json
 import math
 import os
 import socket
+import ssl
 import tempfile
 import threading
 import time
 import urllib.parse
-import urllib.request
 import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
@@ -32,14 +33,59 @@ LOGIC_MODES = ["AND", "OR"]
 ENTRY_FIELDS = ["device", "id", "action", "topic", "time", "success", "data", "raw"]
 
 
-def _is_blocked_ip(ip_obj: ipaddress._BaseAddress) -> bool:
+# Phase 5D (Task D1): SSRF blocklist for webhook egress — loopback, RFC1918,
+# CGNAT, benchmark, multicast, reserved/broadcast, 0.0.0.0/8, plus IPv6
+# loopback/unspecified/ULA/link-local/multicast/deprecated site-local.
+# IPv4-mapped IPv6 addresses are unwrapped before the check. TEST-NET
+# documentation ranges (192.0.2/24, 198.51.100/24, 203.0.113/24) stay allowed:
+# they are the non-routable stand-ins for public hosts used across the test
+# suite and documentation.
+_BLOCKED_IP_NETWORKS = (
+    ipaddress.ip_network("0.0.0.0/8"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("198.18.0.0/15"),
+    ipaddress.ip_network("224.0.0.0/4"),
+    ipaddress.ip_network("240.0.0.0/4"),
+    ipaddress.ip_network("255.255.255.255/32"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("::/128"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+    ipaddress.ip_network("ff00::/8"),
+    ipaddress.ip_network("fec0::/10"),
+)
+
+
+def _is_blocked_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
         ip_obj = ip_obj.ipv4_mapped
-    return ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_unspecified
+    return any(ip_obj in network for network in _BLOCKED_IP_NETWORKS)
 
 
-def _validate_webhook_url(url: str) -> str:
-    """Validate webhook URL scheme/host and reject loopback or link-local/metadata SSRF targets."""
+def _allow_private_webhook_targets() -> bool:
+    """Lab escape hatch (Phase 5D Task D1): ALLOW_PRIVATE_WEBHOOK_TARGETS=1 is
+    honoured only under SERVER_SECURITY_PROFILE=legacy; the hardened profile
+    refuses the combination at startup (main.validate_startup_security)."""
+    return bool(getattr(Config, "ALLOW_PRIVATE_WEBHOOK_TARGETS", False)) and \
+        getattr(Config, "SECURITY_PROFILE", "hardened") == "legacy"
+
+
+def _validate_webhook_url(url: str) -> Tuple[str, List[str]]:
+    """Validate a webhook target and return (url, pinned_ips).
+
+    The URL scheme/host are checked, every DNS answer (or the literal IP)
+    is checked against the SSRF blocklist (unless the legacy
+    ALLOW_PRIVATE_WEBHOOK_TARGETS escape hatch is active), and a DNS
+    failure is rejected (fail closed). Callers must connect only to the
+    returned pinned IPs — see _post_webhook_pinned — so the DNS answer used
+    for validation is the same one used for the socket (DNS-rebinding
+    TOCTOU fix).
+    """
     parsed = urllib.parse.urlparse(url)
     scheme = parsed.scheme.lower()
     if scheme not in ("http", "https") or not parsed.hostname:
@@ -53,6 +99,8 @@ def _validate_webhook_url(url: str) -> str:
     if hostname == "localhost" or hostname.endswith(".localhost") or hostname == "0.0.0.0":
         raise ValueError(f"Webhook target host '{hostname}' is not allowed")
 
+    skip_ip_filter = _allow_private_webhook_targets()
+
     ip_literal_str = hostname.split("%", 1)[0]
     try:
         ip_obj = ipaddress.ip_address(ip_literal_str)
@@ -60,16 +108,20 @@ def _validate_webhook_url(url: str) -> str:
         ip_obj = None
 
     if ip_obj is not None:
-        if _is_blocked_ip(ip_obj):
+        if not skip_ip_filter and _is_blocked_ip(ip_obj):
             raise ValueError(f"Webhook target IP '{ip_literal_str}' is in a blocked range")
-        return url
+        return url, [str(ip_obj)]
 
     target_port = port if port is not None else (443 if scheme == "https" else 80)
     try:
         addr_infos = socket.getaddrinfo(hostname, target_port, type=socket.SOCK_STREAM)
     except socket.gaierror:
-        return url
+        raise ValueError(
+            f"Webhook target host '{hostname}' could not be resolved (DNS failure)"
+        )
 
+    pinned_ips: List[str] = []
+    seen = set()
     for info in addr_infos:
         sockaddr = info[4]
         if not sockaddr:
@@ -79,18 +131,116 @@ def _validate_webhook_url(url: str) -> str:
             resolved_ip = ipaddress.ip_address(resolved_ip_str)
         except ValueError:
             continue
-        if _is_blocked_ip(resolved_ip):
+        if not skip_ip_filter and _is_blocked_ip(resolved_ip):
             raise ValueError(
                 f"Webhook target host '{hostname}' resolves to blocked IP '{resolved_ip_str}'"
             )
+        if resolved_ip_str not in seen:
+            seen.add(resolved_ip_str)
+            pinned_ips.append(resolved_ip_str)
 
-    return url
+    if not pinned_ips:
+        raise ValueError(f"Webhook target host '{hostname}' resolved to no usable addresses")
+    return url, pinned_ips
 
 
-class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        _validate_webhook_url(newurl)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+_WEBHOOK_TIMEOUT = 5
+# Phase D review (Medium #1): cap how much of a webhook response body is read
+# so a hostile target cannot OOM the rule thread with a huge body.
+_WEBHOOK_MAX_RESPONSE_BYTES = 65536
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    """HTTPConnection that dials a pre-validated IP instead of re-resolving
+    the hostname (Phase 5D Task D2 TOCTOU fix). The inherited request logic
+    keeps 'Host: <original host>[:port]' from self.host."""
+
+    def __init__(self, pinned_ip: str, host: str, port: Optional[int] = None,
+                 timeout: Optional[float] = None):
+        super().__init__(host, port=port, timeout=timeout)
+        self._pinned_ip = pinned_ip
+
+    def connect(self) -> None:
+        self.sock = socket.create_connection((self._pinned_ip, self.port), self.timeout)
+        try:
+            self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPSConnection that dials the pre-validated IP while keeping TLS SNI
+    and certificate verification bound to the original hostname."""
+
+    def __init__(self, pinned_ip: str, host: str, port: Optional[int] = None,
+                 timeout: Optional[float] = None,
+                 context: Optional[ssl.SSLContext] = None):
+        super().__init__(host, port=port, timeout=timeout, context=context)
+        self._pinned_ip = pinned_ip
+
+    def connect(self) -> None:
+        sock = socket.create_connection((self._pinned_ip, self.port), self.timeout)
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+def _post_webhook_pinned(url: str, body: bytes, pinned_ips: List[str],
+                         ssl_context: Optional[ssl.SSLContext] = None) -> int:
+    """POST JSON to `url`, connecting only to the validated `pinned_ips`.
+
+    Redirects are never followed (http.client returns the 3xx response
+    verbatim), so no hop can dodge the blocklist or downgrade the scheme.
+    The response body is read with a bounded size (never buffered whole).
+    For https, a verifying TLS context (CERT_REQUIRED + check_hostname)
+    is mandatory: one is created when `ssl_context` is omitted, and a
+    context that does not verify certificates is rejected. Returns the
+    HTTP status; raises after every pinned IP failed to serve.
+    """
+    parsed = urllib.parse.urlparse(url)
+    scheme = parsed.scheme.lower()
+    # Same normalization the validator applies, so SNI and the Host header
+    # match the validated hostname exactly (trailing FQDN dot stripped).
+    host = (parsed.hostname or "").rstrip(".")
+    port = parsed.port if parsed.port is not None else (443 if scheme == "https" else 80)
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+
+    if scheme == "https":
+        if ssl_context is None:
+            ssl_context = ssl.create_default_context()
+        if ssl_context.verify_mode != ssl.CERT_REQUIRED or not ssl_context.check_hostname:
+            raise ValueError(
+                "Webhook TLS context must verify server certificates "
+                "(CERT_REQUIRED + check_hostname)"
+            )
+
+    last_error: Optional[Exception] = None
+    for pinned_ip in pinned_ips:
+        try:
+            if scheme == "https":
+                conn = _PinnedHTTPSConnection(pinned_ip, host, port, _WEBHOOK_TIMEOUT, ssl_context)
+            else:
+                conn = _PinnedHTTPConnection(pinned_ip, host, port, _WEBHOOK_TIMEOUT)
+            try:
+                conn.request(
+                    "POST", path, body=body,
+                    headers={"Content-Type": "application/json", "Connection": "close"},
+                )
+                resp = conn.getresponse()
+                status = resp.status
+                resp.read(_WEBHOOK_MAX_RESPONSE_BYTES)
+                return status
+            finally:
+                conn.close()
+        except Exception as e:
+            last_error = e
+    if last_error is not None:
+        raise last_error
+    raise OSError("no pinned address to dial")
 
 
 class RuleEngine:
@@ -341,7 +491,7 @@ class RuleEngine:
                     "message": str(action.get("message") or "")[:300],
                 })
             elif a_type == "webhook":
-                url = _validate_webhook_url(str(action.get("url") or "").strip())
+                url, _pinned_ips = _validate_webhook_url(str(action.get("url") or "").strip())
                 payload = action["payload"] if "payload" in action else {}
                 if not isinstance(payload, dict):
                     raise ValueError("Webhook action 'payload' must be an object")
@@ -622,17 +772,19 @@ class RuleEngine:
             },
             "payload": action.get("payload") or {},
         }
-        req = urllib.request.Request(
-            action["url"],
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
+        body = json.dumps(payload).encode("utf-8")
         try:
-            _validate_webhook_url(action["url"])
-            opener = urllib.request.build_opener(_SafeRedirectHandler())
-            with opener.open(req, timeout=5) as resp:
-                self._print(f"Webhook for rule '{rule['name']}' responded {resp.status}")
+            # Re-validate and re-pin at send time; the connection then dials
+            # only these validated IPs, so DNS is never consulted again
+            # between validation and connect (TOCTOU fix).
+            _, pinned_ips = _validate_webhook_url(action["url"])
+            status = _post_webhook_pinned(action["url"], body, pinned_ips)
+            if 300 <= status < 400:
+                self._print(
+                    f"Webhook for rule '{rule['name']}' got {status}; redirects are disabled"
+                )
+            else:
+                self._print(f"Webhook for rule '{rule['name']}' responded {status}")
         except Exception as e:
             self._print(f"Webhook for rule '{rule['name']}' failed: {e}")
 
