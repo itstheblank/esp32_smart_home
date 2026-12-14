@@ -9,6 +9,11 @@ Covers:
 - MqttService optional username/password/TLS wiring (anonymous by default,
   password never printed to stdout).
 - docker/emqx/acl.conf structural sanity (legacy fallback + scoped roles).
+- Phase 5A PKI foundation: openssl-only scripts/gen-certs.sh + gitignored
+  certs/ directory (plans/phase-5-security-hardening.md Task A1).
+- Phase 5A broker TLS listeners: entrypoint-generated emqx-tls.hocon
+  (mqtts 8883 / wss 8084), compose ports + read-only cert mounts, Dockerfile
+  EXPOSE (Task A2).
 
 Runs the real handler through a live ThreadedHTTPServer (same pattern as
 test_api_controller.py) with mocked MQTT; everything shuts down cleanly.
@@ -16,6 +21,11 @@ test_api_controller.py) with mocked MQTT; everything shuts down cleanly.
 
 import base64
 import json
+import os
+import re
+import shutil
+import stat
+import subprocess
 import threading
 import urllib.error
 import urllib.request
@@ -37,6 +47,12 @@ from services.mqtt_service import MqttService
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ACL_FILE = REPO_ROOT / "docker" / "emqx" / "acl.conf"
+GITIGNORE_FILE = REPO_ROOT / ".gitignore"
+COMPOSE_FILE = REPO_ROOT / "docker-compose.yml"
+BROKER_DOCKERFILE = REPO_ROOT / "Dockerfile"
+ENTRYPOINT_FILE = REPO_ROOT / "docker" / "emqx" / "entrypoint.sh"
+GEN_CERTS_SCRIPT = REPO_ROOT / "scripts" / "gen-certs.sh"
+STOCK_ENTRYPOINT_LINE = 'exec /usr/bin/docker-entrypoint.sh "$@"'
 
 TEST_TOKEN = "task4-secret-token"
 OTHER_ORIGIN = "http://localhost:5173"
@@ -505,3 +521,518 @@ class TestAclConfStructuralSanity:
         assert "EMQX_SECURITY_PROFILE=${EMQX_SECURITY_PROFILE:-legacy}" in compose
         assert "SERVER_AUTH_TOKEN=${SERVER_AUTH_TOKEN:-}" in compose
         assert "CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-*}" in compose
+
+
+# ---------------------------------------------------------------------------
+# Phase 5A — Task A1: PKI foundation (openssl-only cert generation script)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(
+    shutil.which("openssl") is None,
+    reason="openssl CLI not available (L4: skip cleanly instead of erroring)",
+)
+class TestPhaseACertGeneration:
+    """Task A1: scripts/gen-certs.sh + gitignored certs/ directory."""
+
+    def _run_gen_certs(self, *args):
+        # Executed directly (no shell) so the shebang + executable bit are
+        # exercised exactly like a user invoking `scripts/gen-certs.sh`.
+        return subprocess.run(
+            [str(GEN_CERTS_SCRIPT), *args],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+
+    def _cert_text(self, path):
+        proc = subprocess.run(
+            [
+                "openssl",
+                "x509",
+                "-in",
+                str(path),
+                "-noout",
+                "-subject",
+                "-ext",
+                "subjectAltName,basicConstraints,extendedKeyUsage",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        )
+        # openssl -text renders IP SANs as "IP Address:..."; normalise so the
+        # assertions read like the SAN entries passed to openssl itself.
+        return proc.stdout.replace("IP Address:", "IP:")
+
+    def _verify_against_ca(self, ca_crt, *certs):
+        return subprocess.run(
+            [
+                "openssl",
+                "verify",
+                "-CAfile",
+                str(ca_crt),
+                *[str(c) for c in certs],
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        ).stdout
+
+    def test_gitignore_ignores_certs_directory(self):
+        lines = [line.strip() for line in GITIGNORE_FILE.read_text(encoding="utf-8").splitlines()]
+        assert "/certs/" in lines, (
+            ".gitignore must contain the repo-root-anchored '/certs/' entry (L1)"
+        )
+
+    def test_gitignore_ground_truth_check_ignore(self):
+        # git check-ignore is the ground truth for "private keys never get
+        # committed": the generated PKI artifacts must all be ignored.
+        for rel in (
+            "certs/README.md",
+            "certs/ca.key",
+            "certs/ca.crt",
+            "certs/server.key",
+            "certs/server.crt",
+            "certs/broker.key",
+            "certs/broker.crt",
+            "certs/esp32.key",
+        ):
+            proc = subprocess.run(
+                ["git", "check-ignore", "-q", rel],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            assert proc.returncode == 0, f"{rel} must be git-ignored"
+
+    def test_gen_certs_script_exists_executable_openssl_only(self):
+        assert GEN_CERTS_SCRIPT.is_file(), "scripts/gen-certs.sh must exist"
+        assert os.access(GEN_CERTS_SCRIPT, os.X_OK), "scripts/gen-certs.sh must be executable"
+        text = GEN_CERTS_SCRIPT.read_text(encoding="utf-8")
+        assert text.startswith("#!"), "gen-certs.sh needs a shebang"
+        assert "set -euo pipefail" in text, "gen-certs.sh must fail fast (set -euo pipefail)"
+        assert "openssl" in text, "gen-certs.sh must use openssl"
+        for banned in ("cfssl", "mkcert", "certbot", "easyrsa", "minica"):
+            assert banned not in text, f"gen-certs.sh must rely on openssl only (found {banned!r})"
+
+    def test_gen_certs_generates_full_pki_and_chains_verify(self, tmp_path):
+        out = tmp_path / "pki"
+        lan_ip = "192.168.1.50"
+        proc = self._run_gen_certs("--out-dir", str(out), lan_ip)
+        assert proc.returncode == 0, f"gen-certs.sh failed:\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+
+        for name in (
+            "ca.key",
+            "ca.crt",
+            "server.key",
+            "server.crt",
+            "broker.key",
+            "broker.crt",
+            "esp32.key",
+            "esp32.crt",
+            "README.md",
+        ):
+            assert (out / name).is_file(), f"missing generated artifact {name}"
+
+        ca_text = self._cert_text(out / "ca.crt")
+        assert "SmartHome Root CA" in ca_text, "CA subject CN must be 'SmartHome Root CA'"
+        assert "CA:TRUE" in ca_text, "root certificate must be a CA"
+
+        verify_out = self._verify_against_ca(
+            out / "ca.crt", out / "server.crt", out / "broker.crt", out / "esp32.crt"
+        )
+        assert verify_out.count(": OK") == 3, f"all leaf certs must chain-verify:\n{verify_out}"
+
+        server_text = self._cert_text(out / "server.crt")
+        for san in (
+            "DNS:localhost",
+            "DNS:smart-home-server.local",
+            "IP:127.0.0.1",
+            f"IP:{lan_ip}",
+        ):
+            assert san in server_text, f"server cert SANs missing {san!r}"
+        assert "Server Authentication" in server_text, "server cert must be serverAuth"
+
+        broker_text = self._cert_text(out / "broker.crt")
+        for san in ("DNS:broker.smart-home.local", "IP:127.0.0.1"):
+            assert san in broker_text, f"broker cert SANs missing {san!r}"
+
+        esp32_text = self._cert_text(out / "esp32.crt")
+        assert "Client Authentication" in esp32_text, "esp32 cert must be clientAuth (mTLS follow-up)"
+
+        for key in ("ca.key", "server.key", "broker.key", "esp32.key"):
+            mode = stat.S_IMODE((out / key).stat().st_mode)
+            assert mode == 0o600, f"{key} must be owner-readable only (0600), got {oct(mode)}"
+
+        readme = (out / "README.md").read_text(encoding="utf-8")
+        for needle in (
+            "ca.crt",
+            "server.crt",
+            "server.key",
+            "broker.crt",
+            "broker.key",
+            "firmware",
+            "mobile",
+            "UID 1000",
+            "chown 1000:1000",
+        ):
+            assert needle in readme, f"README.md distribution notes must mention {needle!r}"
+
+    def test_gen_certs_defaults_to_repo_certs_dir(self, tmp_path):
+        # Hermetic default-path check: copy the script into a fake repo root
+        # (scripts/gen-certs.sh) so the default output <repo>/certs is
+        # exercised without ever writing keys into the real workspace.
+        fake_repo = tmp_path / "repo"
+        (fake_repo / "scripts").mkdir(parents=True)
+        shutil.copy2(GEN_CERTS_SCRIPT, fake_repo / "scripts" / "gen-certs.sh")
+        os.chmod(fake_repo / "scripts" / "gen-certs.sh", 0o755)
+        proc = subprocess.run(
+            [str(fake_repo / "scripts" / "gen-certs.sh")],
+            cwd=str(fake_repo),
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        assert proc.returncode == 0, f"gen-certs.sh failed:\n{proc.stdout}\n{proc.stderr}"
+        certs = fake_repo / "certs"
+        for name in ("ca.crt", "ca.key", "server.crt", "broker.crt", "esp32.crt", "README.md"):
+            assert (certs / name).is_file(), f"default run must create certs/{name}"
+
+    def test_gen_certs_regenerates_over_existing_files(self, tmp_path):
+        out = tmp_path / "pki"
+        first = self._run_gen_certs("--out-dir", str(out))
+        assert first.returncode == 0, first.stderr
+        second = self._run_gen_certs("--out-dir", str(out))
+        assert second.returncode == 0, f"regeneration must overwrite cleanly:\n{second.stderr}"
+        self._verify_against_ca(out / "ca.crt", out / "server.crt", out / "broker.crt")
+
+    def test_gen_certs_fails_fast_on_directory_shaped_targets(self, tmp_path):
+        # Docker creates a *directory* on the host for a bind-mount source that
+        # does not exist yet (legacy 'docker compose up' without certs/). The
+        # script must refuse to clobber that with a confusing openssl error and
+        # instead fail fast with remediation.
+        out = tmp_path / "pki"
+        out.mkdir()
+        (out / "broker.crt").mkdir()
+        proc = self._run_gen_certs("--out-dir", str(out))
+        assert proc.returncode != 0, "must refuse to write over a directory"
+        combined = proc.stdout + proc.stderr
+        assert "broker.crt" in combined, "error must name the offending path"
+        assert "directory" in combined.lower(), "error must explain it is a directory"
+
+    def test_gen_certs_rejects_malformed_lan_ip(self, tmp_path):
+        out = tmp_path / "pki"
+        proc = self._run_gen_certs("--out-dir", str(out), "999.1.2; rm -rf /")
+        assert proc.returncode != 0, "non-IPv4 LAN argument must be rejected"
+        assert not (out / "ca.crt").is_file(), "validation must happen before any key is written"
+
+    def test_gen_certs_ca_key_is_4096_bit_rsa(self, tmp_path):
+        # L3: the 10-year root CA must use a 4096-bit RSA key (leaf keys can
+        # stay 2048-bit; only the long-lived trust anchor is upgraded).
+        out = tmp_path / "pki"
+        proc = self._run_gen_certs("--out-dir", str(out))
+        assert proc.returncode == 0, f"gen-certs.sh failed:\n{proc.stdout}\n{proc.stderr}"
+        text = subprocess.run(
+            ["openssl", "x509", "-in", str(out / "ca.crt"), "-noout", "-text"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        ).stdout
+        match = re.search(r"Public-Key:\s*\((\d+) bit\)", text)
+        assert match, f"CA public key size not found in cert text:\n{text}"
+        assert int(match.group(1)) >= 4096, (
+            f"root CA key must be >= 4096 bits, got {match.group(1)}"
+        )
+
+    def test_gen_certs_leaf_certs_are_critical_ca_false(self, tmp_path):
+        # L3: leaves must never be usable as CAs — basicConstraints must be
+        # marked critical AND carry CA:FALSE on every leaf certificate.
+        out = tmp_path / "pki"
+        proc = self._run_gen_certs("--out-dir", str(out))
+        assert proc.returncode == 0, f"gen-certs.sh failed:\n{proc.stdout}\n{proc.stderr}"
+        for leaf in ("server.crt", "broker.crt", "esp32.crt"):
+            text = subprocess.run(
+                ["openssl", "x509", "-in", str(out / leaf), "-noout", "-ext", "basicConstraints"],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=30,
+            ).stdout
+            assert "critical" in text.lower(), f"{leaf}: basicConstraints must be critical"
+            assert "CA:FALSE" in text, f"{leaf}: basicConstraints must be CA:FALSE"
+
+    def test_gen_certs_surfaces_openssl_errors_on_failure(self, tmp_path):
+        # N1: a failing openssl must not have its stderr hidden behind
+        # 2>/dev/null — the root cause must reach the operator.
+        shim_dir = tmp_path / "shim"
+        shim_dir.mkdir()
+        shim = shim_dir / "openssl"
+        shim.write_text(
+            "#!/bin/sh\necho 'boom: simulated openssl failure' >&2\nexit 1\n",
+            encoding="utf-8",
+        )
+        shim.chmod(0o755)
+        env = dict(os.environ)
+        env["PATH"] = f"{shim_dir}{os.pathsep}{env.get('PATH', '')}"
+        proc = subprocess.run(
+            [str(GEN_CERTS_SCRIPT), "--out-dir", str(tmp_path / "pki")],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=60,
+        )
+        assert proc.returncode != 0, "gen-certs.sh must fail when openssl fails"
+        combined = proc.stdout + proc.stderr
+        assert "boom: simulated openssl failure" in combined, (
+            "openssl stderr must surface on failure instead of being swallowed (N1)"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Phase 5A — Task A2: EMQX TLS listeners (8883 mqtts / 8084 wss)
+# ---------------------------------------------------------------------------
+
+
+class TestPhaseAEmqxTlsListeners:
+    """Task A2: entrypoint TLS HOCON + compose ports/mounts + Dockerfile EXPOSE."""
+
+    # -- structural: entrypoint --------------------------------------------
+
+    def test_entrypoint_generates_tls_hocon_when_enabled(self):
+        script = ENTRYPOINT_FILE.read_text(encoding="utf-8")
+        assert "EMQX_TLS_ENABLED" in script, "entrypoint must honour EMQX_TLS_ENABLED"
+        assert re.search(r'TLS_HOCON=.*emqx-tls\.hocon', script), "must target emqx-tls.hocon"
+        assert "listeners.ssl.default" in script, "must configure the MQTTS listener"
+        assert 'bind = "0.0.0.0:8883"' in script
+        assert "listeners.wss.default" in script, "must configure the WSS listener"
+        assert 'bind = "0.0.0.0:8084"' in script
+        for opt in ("ssl_options", "cacertfile", "certfile", "keyfile"):
+            assert opt in script, f"ssl_options must set {opt}"
+
+    def test_entrypoint_tls_block_gated_on_cert_files(self):
+        script = ENTRYPOINT_FILE.read_text(encoding="utf-8")
+        # The TLS HOCON may only be generated when all three broker-side cert
+        # files are present; a missing file must degrade to legacy (log only).
+        for cert in ("broker.crt", "broker.key", "ca.crt"):
+            assert f'-f "$CERTS_DIR/{cert}"' in script, (
+                f"entrypoint must check existence of {cert} before enabling TLS"
+            )
+
+    def test_entrypoint_includes_tls_hocon_idempotently(self):
+        script = ENTRYPOINT_FILE.read_text(encoding="utf-8")
+        assert 'grep -qs "$TLS_HOCON" "$EMQX_CONF"' in script, (
+            "TLS include must be guarded by grep -qs like the auth include"
+        )
+
+    def test_entrypoint_tls_keeps_client_certs_optional(self):
+        # Phase A client certs are optional: verify_peer + fail_if_no_peer_cert
+        # = false validates optional client certs without requiring them.
+        script = ENTRYPOINT_FILE.read_text(encoding="utf-8")
+        assert "verify = verify_peer" in script
+        assert "fail_if_no_peer_cert = false" in script
+
+    def test_entrypoint_defaults_to_container_etc_dir(self):
+        script = ENTRYPOINT_FILE.read_text(encoding="utf-8")
+        assert "EMQX_ETC_DIR:-/opt/emqx/etc" in script, (
+            "container default must stay /opt/emqx/etc (EMQX_ETC_DIR only eases testing)"
+        )
+
+    # -- functional: run the real entrypoint with a stubbed stock exec -------
+
+    def _prepare_etc(self, tmp_path, with_certs=True):
+        etc = tmp_path / "etc"
+        (etc / "certs").mkdir(parents=True)
+        shutil.copy2(ACL_FILE, etc / "acl.conf.template")
+        (etc / "emqx.conf").write_text("## test emqx.conf\n", encoding="utf-8")
+        if with_certs:
+            for name in ("broker.crt", "broker.key", "ca.crt"):
+                (etc / "certs" / name).write_text(f"dummy {name}\n", encoding="utf-8")
+        return etc
+
+    def _run_entrypoint(self, tmp_path, etc, tls, auth=None, args=("emqx", "foreground")):
+        # Only the final exec into the stock EMQX docker entrypoint is stubbed
+        # (external process boundary — nothing else in the wrapper is mocked).
+        script = ENTRYPOINT_FILE.read_text(encoding="utf-8")
+        assert STOCK_ENTRYPOINT_LINE in script
+        stubbed = script.replace(STOCK_ENTRYPOINT_LINE, 'echo "STOCK_ENTRYPOINT_STUB $@"')
+        stub = tmp_path / "entrypoint-stubbed.sh"
+        stub.write_text(stubbed, encoding="utf-8")
+        stub.chmod(0o755)
+        env = dict(os.environ)
+        env["EMQX_ETC_DIR"] = str(etc)
+        env["EMQX_TLS_ENABLED"] = tls
+        if auth is None:
+            env.pop("EMQX_AUTH_ENABLED", None)
+        else:
+            env["EMQX_AUTH_ENABLED"] = auth
+            # Dummy passwords: the auth=true branch fails fast without them.
+            env.setdefault("EMQX_ESP32_PASSWORD", "test-esp32-pass")
+            env.setdefault("EMQX_SERVER_PASSWORD", "test-server-pass")
+            env.setdefault("EMQX_MOBILE_PASSWORD", "test-mobile-pass")
+        env.pop("EMQX_SECURITY_PROFILE", None)
+        return subprocess.run(
+            ["sh", str(stub), *args],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=120,
+        )
+
+    def test_tls_enabled_writes_hocon_and_includes_conf(self, tmp_path):
+        etc = self._prepare_etc(tmp_path)
+        proc = self._run_entrypoint(tmp_path, etc, tls="true")
+        assert proc.returncode == 0, f"entrypoint failed:\n{proc.stderr}"
+        assert "STOCK_ENTRYPOINT_STUB emqx foreground" in proc.stdout, (
+            "wrapper must still chain to the stock entrypoint with its args"
+        )
+        tls_hocon = etc / "emqx-tls.hocon"
+        assert tls_hocon.is_file(), "EMQX_TLS_ENABLED=true + certs must write emqx-tls.hocon"
+        content = tls_hocon.read_text(encoding="utf-8")
+        assert 'bind = "0.0.0.0:8883"' in content
+        assert 'bind = "0.0.0.0:8084"' in content
+        assert f'cacertfile = "{etc}/certs/ca.crt"' in content
+        assert f'certfile = "{etc}/certs/broker.crt"' in content
+        assert f'keyfile = "{etc}/certs/broker.key"' in content
+        conf = (etc / "emqx.conf").read_text(encoding="utf-8")
+        assert conf.count(f'include "{etc}/emqx-tls.hocon"') == 1
+
+    def test_tls_hocon_include_is_idempotent(self, tmp_path):
+        etc = self._prepare_etc(tmp_path)
+        for run in (1, 2):
+            proc = self._run_entrypoint(tmp_path, etc, tls="true")
+            assert proc.returncode == 0, f"run {run} failed:\n{proc.stderr}"
+        conf = (etc / "emqx.conf").read_text(encoding="utf-8")
+        assert conf.count(f'include "{etc}/emqx-tls.hocon"') == 1, (
+            "re-running the entrypoint must not duplicate the TLS include"
+        )
+
+    def test_tls_disabled_writes_nothing(self, tmp_path):
+        etc = self._prepare_etc(tmp_path)
+        proc = self._run_entrypoint(tmp_path, etc, tls="false")
+        assert proc.returncode == 0, proc.stderr
+        assert not (etc / "emqx-tls.hocon").exists(), "TLS disabled must not write emqx-tls.hocon"
+        conf = (etc / "emqx.conf").read_text(encoding="utf-8")
+        assert "emqx-tls.hocon" not in conf
+
+    def test_entrypoint_tls_else_branch_clears_stale_state(self):
+        # M1: the EMQX_TLS_ENABLED=false branch must actively clean up, not
+        # just do nothing — otherwise toggling TLS off on an existing
+        # container leaves the stale listeners in place.
+        script = ENTRYPOINT_FILE.read_text(encoding="utf-8")
+        assert 'rm -f "$TLS_HOCON"' in script, (
+            "the EMQX_TLS_ENABLED=false branch must remove stale emqx-tls.hocon"
+        )
+
+    def test_tls_toggle_true_then_false_removes_stale_hocon_and_include(self, tmp_path):
+        # M1 (functional): EMQX_TLS_ENABLED=false on an *existing* container
+        # must actually disable TLS — the stale emqx-tls.hocon AND its include
+        # line in emqx.conf must both go away.
+        etc = self._prepare_etc(tmp_path)
+        enabled = self._run_entrypoint(tmp_path, etc, tls="true")
+        assert enabled.returncode == 0, f"TLS=true run failed:\n{enabled.stderr}"
+        tls_hocon = etc / "emqx-tls.hocon"
+        assert tls_hocon.is_file()
+        conf = (etc / "emqx.conf").read_text(encoding="utf-8")
+        assert f'include "{etc}/emqx-tls.hocon"' in conf
+
+        disabled = self._run_entrypoint(tmp_path, etc, tls="false")
+        assert disabled.returncode == 0, f"TLS=false run failed:\n{disabled.stderr}"
+        assert not tls_hocon.exists(), "TLS=false must remove the stale emqx-tls.hocon"
+        conf_after = (etc / "emqx.conf").read_text(encoding="utf-8")
+        assert "emqx-tls.hocon" not in conf_after, (
+            "TLS=false must strip the emqx-tls.hocon include line from emqx.conf"
+        )
+
+    def test_auth_toggle_true_then_false_removes_stale_hocon_and_include(self, tmp_path):
+        # M1 (auth symmetry): EMQX_AUTH_ENABLED=false on an existing container
+        # must remove the stale authenticator HOCON, the hashed bootstrap CSV
+        # and its include line — otherwise EMQX keeps demanding passwords.
+        etc = self._prepare_etc(tmp_path)
+        enabled = self._run_entrypoint(tmp_path, etc, tls="false", auth="true")
+        assert enabled.returncode == 0, f"auth=true run failed:\n{enabled.stderr}"
+        auth_hocon = etc / "emqx-auth.hocon"
+        bootstrap = etc / "emqx-auth-bootstrap.csv"
+        assert auth_hocon.is_file()
+        assert bootstrap.is_file()
+        conf = (etc / "emqx.conf").read_text(encoding="utf-8")
+        assert f'include "{etc}/emqx-auth.hocon"' in conf
+
+        disabled = self._run_entrypoint(tmp_path, etc, tls="false", auth="false")
+        assert disabled.returncode == 0, f"auth=false run failed:\n{disabled.stderr}"
+        assert not auth_hocon.exists(), "auth=false must remove the stale emqx-auth.hocon"
+        assert not bootstrap.exists(), "auth=false must remove the hashed bootstrap CSV"
+        conf_after = (etc / "emqx.conf").read_text(encoding="utf-8")
+        assert "emqx-auth.hocon" not in conf_after, (
+            "auth=false must strip the emqx-auth.hocon include line from emqx.conf"
+        )
+
+    def test_tls_enabled_without_certs_degrades_to_legacy_with_warning(self, tmp_path):
+        etc = self._prepare_etc(tmp_path, with_certs=False)
+        proc = self._run_entrypoint(tmp_path, etc, tls="true")
+        assert proc.returncode == 0, "missing certs must not crash the legacy stack"
+        assert not (etc / "emqx-tls.hocon").exists()
+        combined = (proc.stdout + proc.stderr).lower()
+        # Must be the TLS-specific warning, not any incidental warning.
+        assert "emqx_tls_enabled=true" in combined, "operator must be warned why TLS did not start"
+        assert "broker.crt" in combined, "warning must name the missing cert material"
+
+    # -- structural: compose + Dockerfile -------------------------------------
+
+    def test_compose_publishes_tls_ports(self):
+        compose = COMPOSE_FILE.read_text(encoding="utf-8")
+        assert '- "8883:8883"' in compose, "compose must publish 8883 (mqtts)"
+        assert '- "8084:8084"' in compose, "compose must publish 8084 (wss)"
+        assert '# - "8883:8883"' not in compose, "remove the stale commented port"
+        assert '# - "8084:8084"' not in compose, "remove the stale commented port"
+
+    def test_compose_mounts_broker_certs_read_only(self):
+        compose = COMPOSE_FILE.read_text(encoding="utf-8")
+        for mount in (
+            "./certs/broker.crt:/opt/emqx/etc/certs/broker.crt:ro",
+            "./certs/broker.key:/opt/emqx/etc/certs/broker.key:ro",
+            "./certs/ca.crt:/opt/emqx/etc/certs/ca.crt:ro",
+        ):
+            assert mount in compose, f"compose must mount {mount} read-only"
+        # Least privilege: the broker never needs CA/server/esp32 private keys.
+        assert "./certs/ca.key:" not in compose
+        assert "./certs/server.key:" not in compose
+        assert "./certs/esp32.key:" not in compose
+
+    def test_compose_defines_emqx_tls_enabled(self):
+        compose = COMPOSE_FILE.read_text(encoding="utf-8")
+        assert "EMQX_TLS_ENABLED=${EMQX_TLS_ENABLED:-false}" in compose, (
+            "TLS must default to false so the legacy anonymous stack keeps working"
+        )
+
+    def test_broker_dockerfile_exposes_tls_ports(self):
+        dockerfile = BROKER_DOCKERFILE.read_text(encoding="utf-8")
+        assert re.search(
+            r"^EXPOSE\s+1883\s+8083\s+8883\s+8084\s+18083\s*$", dockerfile, re.MULTILINE
+        ), "Dockerfile must EXPOSE 1883 8083 8883 8084 18083"
+
+
+class TestComposeConfigValidation:
+    """L5: `docker compose config -q` must validate the tracked compose file."""
+
+    @pytest.mark.skipif(
+        shutil.which("docker") is None,
+        reason="docker CLI not available (skip cleanly instead of erroring)",
+    )
+    def test_docker_compose_config_validates(self):
+        proc = subprocess.run(
+            ["docker", "compose", "config", "-q"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert proc.returncode == 0, (
+            f"docker compose config -q failed:\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+        )

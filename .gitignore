@@ -51,6 +51,11 @@ src/config.local.h
 credentials.json
 secrets.json
 
+# Phase 5A local PKI (scripts/gen-certs.sh): CA + server/broker/esp32 keys and
+# certificates. Generated at runtime, never committed — distribute ca.crt only.
+# Anchored to the repo root so unrelated nested certs/ dirs stay trackable.
+/certs/
+
 # Tool and AI Assistant settings
 .claude/
 mobile/mobile_app/.claude/

@@ -18,18 +18,28 @@ services:
       - EMQX_ESP32_PASSWORD=${EMQX_ESP32_PASSWORD:-}
       - EMQX_SERVER_PASSWORD=${EMQX_SERVER_PASSWORD:-}
       - EMQX_MOBILE_PASSWORD=${EMQX_MOBILE_PASSWORD:-}
+      # Phase 5A Task A2: TLS listeners on 8883 (mqtts) / 8084 (wss). Disabled
+      # by default so the legacy anonymous stack keeps working without certs;
+      # set to true together with scripts/gen-certs.sh output mounted below.
+      - EMQX_TLS_ENABLED=${EMQX_TLS_ENABLED:-false}
     ports:
       - "1883:1883"               # MQTT TCP for ESP32, Android App, MQTTX
       - "8083:8083"               # MQTT WebSocket for Mobile App / Prototype
+      - "8883:8883"               # MQTT over TLS (EMQX_TLS_ENABLED=true + certs/)
+      - "8084:8084"               # MQTT over WebSocket Secure (WSS)
       - "127.0.0.1:18083:18083"   # EMQX Dashboard (access via http://localhost:18083)
-      # Optional TLS/WSS listeners — enable together with certificates, e.g.
-      # via EMQX listeners.ssl.default.* / wss settings; keeping them commented
-      # ensures the default stack never fails without certs:
-      # - "8883:8883"             # MQTT over TLS
-      # - "8084:8084"             # MQTT over WebSocket Secure (WSS)
     volumes:
       - smart-home-emqx-data:/opt/emqx/data
       - smart-home-emqx-log:/opt/emqx/log
+      # Phase 5A Task A2: broker-side TLS material, read-only. Run
+      # scripts/gen-certs.sh BEFORE the first `docker compose up` — otherwise
+      # Docker creates directory placeholders under certs/ for every missing
+      # bind-mount source file (which then breaks cert generation). Individual
+      # file mounts keep the CA and server/esp32 private keys out of the
+      # broker container (least privilege).
+      - ./certs/broker.crt:/opt/emqx/etc/certs/broker.crt:ro
+      - ./certs/broker.key:/opt/emqx/etc/certs/broker.key:ro
+      - ./certs/ca.crt:/opt/emqx/etc/certs/ca.crt:ro
 
   server:
     build:
