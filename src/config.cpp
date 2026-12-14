@@ -1,18 +1,65 @@
 #include "config.h"
 
+#if __has_include("config.local.h")
+#include "config.local.h"
+#endif
+
+#ifndef LOCAL_WIFI_SSID
+#define LOCAL_WIFI_SSID "YOUR_WIFI_SSID"
+#endif
+
+#ifndef LOCAL_WIFI_PASSWORD
+#define LOCAL_WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
+#endif
+
+#ifndef LOCAL_MQTT_BROKER
+#define LOCAL_MQTT_BROKER "192.168.137.1"
+#endif
+
+#ifndef LOCAL_OTA_HOSTNAME
+#define LOCAL_OTA_HOSTNAME "esp32-smarthome-core"
+#endif
+
+#ifndef LOCAL_OTA_PASSWORD
+#define LOCAL_OTA_PASSWORD ""
+#endif
+
+#ifndef LOCAL_MQTT_USERNAME
+#define LOCAL_MQTT_USERNAME ""
+#endif
+
+#ifndef LOCAL_MQTT_PASSWORD
+#define LOCAL_MQTT_PASSWORD ""
+#endif
+
 // ==========================================
 // NETWORK (WiFi)
 // ==========================================
-// Set these locally before flashing. Do not commit real credentials.
-const char *WIFI_SSID = "Trk95";
-const char *WIFI_PASSWORD = "12345678";
+// Override locally in src/config.local.h (gitignored; see src/config.local.h.example).
+const char *WIFI_SSID = LOCAL_WIFI_SSID;
+const char *WIFI_PASSWORD = LOCAL_WIFI_PASSWORD;
+
+// ==========================================
+// OTA (Wi-Fi Firmware Update)
+// ==========================================
+const char *OTA_HOSTNAME = LOCAL_OTA_HOSTNAME;
+const char *OTA_PASSWORD = LOCAL_OTA_PASSWORD;
 
 // ==========================================
 // MQTT BROKER
 // ==========================================
-const char *MQTT_BROKER = "172.20.10.3"; // IP of the computer running local MQTT Broker (WiFi Trk95 hotspot)
+const char *MQTT_BROKER = LOCAL_MQTT_BROKER;
 const int MQTT_PORT = 1883;
 const char *MQTT_CLIENT_ID = "ESP32_SmartHome_Core";
+
+// ==========================================
+// MQTT AUTHENTICATION (optional, Task 4)
+// Empty by default -> MqttService connects anonymously, matching the legacy
+// (unauthenticated) EMQX profile. Set LOCAL_MQTT_USERNAME/LOCAL_MQTT_PASSWORD
+// in src/config.local.h when the broker runs with EMQX_AUTH_ENABLED=true.
+// ==========================================
+const char *MQTT_USERNAME = LOCAL_MQTT_USERNAME;
+const char *MQTT_PASSWORD = LOCAL_MQTT_PASSWORD;
 
 // ==========================================
 // MQTT TOPICS — COMMANDS (App -> ESP32)
@@ -54,8 +101,12 @@ const unsigned long MOTION_NO_MOTION_TIMEOUT_MS = 10000;
 // ==========================================
 // RFID ACCESS CONTROL
 // ==========================================
-// Add each authorized card UID here after reading it from Serial Monitor.
+// Add each authorized card UID here or define LOCAL_RFID_ALLOWED_UID in src/config.local.h.
 const char *const RFID_ALLOWED_UIDS[] = {
-    "A1B2C3D4", // Example only -- replace before final demo.
+#ifdef LOCAL_RFID_ALLOWED_UID
+    LOCAL_RFID_ALLOWED_UID,
+#else
+    "C44E0307",
+#endif
 };
 const size_t RFID_ALLOWED_UID_COUNT = sizeof(RFID_ALLOWED_UIDS) / sizeof(RFID_ALLOWED_UIDS[0]);

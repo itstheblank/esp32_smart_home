@@ -1,0 +1,55 @@
+# Keep the EMQX build context small (root Dockerfile COPYs nothing, but the
+# context is still sent to the daemon on every build).
+.git
+.gitignore
+.github
+.pio
+.pioenvs
+.piolibdeps
+.vscode
+.idea
+
+# Node / mobile workspace artifacts
+mobile/node_modules
+mobile/*/node_modules
+mobile/packages/*/node_modules
+mobile/mobile_app/.expo
+mobile/mobile_app/dist
+mobile/mobile_app/.claude
+
+# Python artifacts
+**/__pycache__
+**/*.pyc
+**/*.pyo
+**/*.pyd
+.venv
+server/.venv
+
+# Docs, reports, planning and AI-assistant scratch space
+docs/reports
+docs/archived
+plans
+.scratch
+.superpowers
+.claude
+
+# Secrets, env files and local-only files
+.env
+.env.*
+*.env
+*.local
+*.key
+*.pem
+*.cert
+*.crt
+credentials.json
+secrets.json
+
+# Runtime-generated data (seeded from server/data/rules.example.json)
+server/data/rules.json
+
+# System artifacts
+.DS_Store
+Thumbs.db
+*.log
+*.md

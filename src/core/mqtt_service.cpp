@@ -4,18 +4,32 @@
 
 static const unsigned long RECONNECT_INTERVAL_MS = 5000;
 static const int MQTT_KEEP_ALIVE_S = 30;      // Clean session, Keep Alive 30s
-static const int MQTT_LWT_QOS = 0;            // LWT: QoS 0, Retain true, payload "OFFLINE"
+static const int MQTT_LWT_QOS = 0;            // LWT: QoS 0, Retain false, JSON LWT_OFFLINE
 static const int PAYLOAD_BUFFER_SIZE = 160;
 
 static const char *LWT_OFFLINE = "{\"device\":\"SYSTEM\",\"id\":0,\"action\":\"OFFLINE\",\"success\":true,\"data\":{}}";
 static const char *LWT_ONLINE = "{\"device\":\"SYSTEM\",\"id\":0,\"action\":\"ONLINE\",\"success\":true,\"data\":{}}";
 
-// Wire a fresh broker session: publish online state and (re)subscribe to command topics.
+// Wire a fresh broker session: publish online state and (re)subscribe to
+// command topics. When optional MQTT credentials are configured (Task 4) the
+// authenticated PubSubClient overload is used; otherwise the anonymous
+// session stays exactly as before. The password is never printed to Serial.
 static void connectOnce(PubSubClient &client, const char *clientId, const char *lwtTopic,
+                        const char *mqttUser, const char *mqttPass,
                         const char *const *commandTopics, int commandCount)
 {
   Serial.print("Attempting MQTT connection...");
-  if (client.connect(clientId, lwtTopic, MQTT_LWT_QOS, false, LWT_OFFLINE))
+  bool connected;
+  if (mqttUser && mqttUser[0] != '\0')
+  {
+    connected = client.connect(clientId, mqttUser, mqttPass ? mqttPass : "",
+                               lwtTopic, MQTT_LWT_QOS, false, LWT_OFFLINE);
+  }
+  else
+  {
+    connected = client.connect(clientId, lwtTopic, MQTT_LWT_QOS, false, LWT_OFFLINE);
+  }
+  if (connected)
   {
     Serial.println("connected");
 
@@ -40,8 +54,11 @@ static void connectOnce(PubSubClient &client, const char *clientId, const char *
 static void dispatchMessage(const char *const *commandTopics, CommandHandler *commandHandlers,
                             int commandCount, char *topic, byte *payload, unsigned int length)
 {
-  static char buffer[PAYLOAD_BUFFER_SIZE];
-  unsigned int n = length < PAYLOAD_BUFFER_SIZE - 1 ? length : PAYLOAD_BUFFER_SIZE - 1;
+  // Buffer is PAYLOAD_BUFFER_SIZE + 1 so an exact PAYLOAD_BUFFER_SIZE-byte
+  // JSON payload (the command limit, see COMMAND_MAX_PAYLOAD_BYTES in
+  // core/command_parser.h) is copied in full instead of truncated to 191 bytes.
+  static char buffer[PAYLOAD_BUFFER_SIZE + 1];
+  unsigned int n = length < PAYLOAD_BUFFER_SIZE ? length : PAYLOAD_BUFFER_SIZE;
   memcpy(buffer, payload, n);
   buffer[n] = '\0';
 
@@ -55,16 +72,20 @@ static void dispatchMessage(const char *const *commandTopics, CommandHandler *co
   }
 }
 
-void MqttService::begin(const char *broker, int port, const char *id, const char *lwt)
+void MqttService::begin(const char *broker, int port, const char *id, const char *lwt,
+                        const char *username, const char *password)
 {
   clientId = id;
   lwtTopic = lwt;
+  mqttUser = username;
+  mqttPass = password;
   commandCount = 0;
   lastAttempt = 0;
 
   client.setClient(wifiClient);
   client.setServer(broker, port);
   client.setKeepAlive(MQTT_KEEP_ALIVE_S);
+  client.setBufferSize(256);
   client.setCallback([this](char *topic, byte *payload, unsigned int length) {
     dispatchMessage(commandTopics, commandHandlers, commandCount, topic, payload, length);
   });
@@ -113,6 +134,6 @@ void MqttService::loop()
   else if (millis() - lastAttempt > RECONNECT_INTERVAL_MS)
   {
     lastAttempt = millis();
-    connectOnce(client, clientId, lwtTopic, commandTopics, commandCount);
+    connectOnce(client, clientId, lwtTopic, mqttUser, mqttPass, commandTopics, commandCount);
   }
 }

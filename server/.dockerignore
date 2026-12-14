@@ -3,4 +3,11 @@ __pycache__
 *.pyo
 *.pyd
 .git
+.gitignore
 .venv
+.claude
+__pycache__/
+tests/
+data/rules.json
+README.md
+Dockerfile

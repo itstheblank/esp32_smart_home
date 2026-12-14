@@ -48,6 +48,7 @@ If a command contains invalid JSON, missing required fields, an unknown `device`
 - A failure log is published to `smarthome/logs` with `"success": false`:
   - Invalid JSON: `{"device":"UNKNOWN","id":0,"action":"INVALID_JSON","success":false,"data":{}}`
   - Missing `device` or `action`: `{"device":"<device|UNKNOWN>","id":<id|0>,"action":"<action|MISSING_FIELD>","success":false,"data":{}}`
+  - Invalid `id` or non-object `data` on an otherwise parseable command: `{"device":"<device|UNKNOWN>","id":<id|0>,"action":"<action|INVALID_FIELD>","success":false,"data":{}}`
   - Unknown device/id or unsupported action: `{"device":"<device>","id":<id>,"action":"<action>","success":false,"data":{}}`
 
 ### 2.2 Examples
@@ -106,15 +107,17 @@ Every message published to `smarthome/logs` follows this general schema:
 
 #### The `data` Field
 The `data` object provides structured context when an event requires extra parameters:
-- For RFID readers (`RFID_READER` / `RFID_TAG_DETECTED`, mirroring `RfidReaderEventData` in `src/devices/sensors/rfid_reader_events.h` and `LogService::logRfid` in `src/core/log_service.cpp`):
+- For RFID readers (`RFID_READER` / `RFID_TAG_DETECTED`, mirroring `RfidReaderEventData` in `src/devices/sensors/rfid_reader_events.h` and `LogService::logRfid` in `src/core/log_service.cpp`), `data` includes:
   ```json
   "data": {
     "tagId": "<uppercase-hex-string>",
-    "tagLen": <byte-count>
+    "tagLen": <integer-byte-count>,
+    "result": "GRANTED" | "DENIED"
   }
   ```
-  - `tagLen` is the **UID length in bytes** (`1..8`, e.g., `4` for a 4-byte MIFARE Classic UID or `7` for a 7-byte NTAG/Ultralight UID).
-  - `tagId` is the uppercase hexadecimal representation without spaces or separators (`2..16` hex characters, `tagId.length === tagLen * 2`, matching `^[0-9A-F]{2,16}$`).
+  - `tagId`: Uppercase hexadecimal UID without spaces or separators (`2..16` hex characters, `tagId.length === tagLen * 2`, matching `^[0-9A-F]{2,16}$`).
+  - `tagLen`: **Raw UID length in bytes** — not hex string length (`1..8`, e.g. `4` bytes for an 8-character hex UID such as a MIFARE Classic UID, `7` bytes for a 14-character hex NTAG/Ultralight UID, capped at `8` bytes by `RfidReaderEventData`).
+  - `result`: Authorization outcome (`"GRANTED"` when `success` is `true`, `"DENIED"` when `success` is `false`).
 - For actions/events without extra metadata, `data` is an empty object: `{}`.
 
 ---
@@ -140,17 +143,19 @@ The `data` object provides structured context when an event requires extra param
   "action": "RFID_TAG_DETECTED",
   "success": true,
   "data": {
-    "tagId": "C44E0307",
-    "tagLen": 4
+    "tagId": "12345678",
+    "tagLen": 4,
+    "result": "GRANTED"
   }
 }
 ```
+> **Note:** `tagLen` is `4` because `"12345678"` represents 4 raw UID bytes (2 hex chars per byte). When a card is rejected, `success` is `false` and `data.result` is `"DENIED"`.
 
 ---
 
 ### 3.3 Buffer and Serialization Constraints
-- Maximum incoming command payload (`smarthome/cmd`) buffer on ESP32 is **160 bytes**.
-- Maximum outgoing log payload (`smarthome/logs`) size is **192 bytes**.
+- Maximum incoming command payload (`smarthome/cmd`) size is **160 bytes** — enforced by `COMMAND_MAX_PAYLOAD_BYTES` in `src/core/command_parser.h`, `PAYLOAD_BUFFER_SIZE` in `src/core/mqtt_service.cpp`, and `MAX_COMMAND_PAYLOAD_BYTES` in `server/config.py`.
+- Maximum outgoing log payload (`smarthome/logs`) size is **192 bytes** (`MAX_LOG_PAYLOAD` in `src/core/log_service.cpp`).
 - Payloads are serialized using static stack buffers to avoid heap fragmentation on ESP32.
 
 ---
@@ -169,8 +174,31 @@ Mapping rules used by the app:
 - `LIGHT` `ON`/`OFF` → light state; `DOOR` `OPEN`/`CLOSE` → door state `OPEN`/`CLOSED`.
 - `success: false` on `LIGHT`/`DOOR` → app rolls the pending command back to the last confirmed state (never clearing a physical `JAMMED` door state implicitly).
 - `MOTION_SENSOR` `MOTION_DETECTED`/`MOTION_CLEAR` → motion `DETECTED`/`CLEAR`.
-- `RFID_READER` `RFID_TAG_DETECTED` → access event with `uid = data.tagId` (`2..16` hex chars uppercase, matching `tagLen` bytes if provided), `GRANTED` if `success` else `DENIED`.
+- `RFID_READER` `RFID_TAG_DETECTED` → access event with `uid = data.tagId` (`2..16` hex chars uppercase, matching `tagLen` bytes if provided), reading `data.result` (`"GRANTED"` or `"DENIED"`) when present and falling back to `"GRANTED"` if `success` else `"DENIED"`.
 - Validation SSOT in mobile monorepo: `@repo/validators` (`mobile/packages/validators/src/mqtt.validator.ts`), consumed by `mqttLogAdapter.ts`.
 - The app connects over MQTT WebSocket (`ws://<broker>:8083/mqtt`), exposed by `docker-compose.yml`.
 
 Machine-readable summary for tests/CI: `docs/contracts/mqtt-contract.json` (version `2.0.0`).
+
+---
+
+## 5. Server-internal notification topic (non-MQTT)
+
+The Python web service (`server/`) defines `Config.TOPIC_RULES = "smarthome/rules"` in `server/config.py`:
+
+- **Transport:** **In-memory only** — never published to or subscribed on the MQTT broker (`smarthome/cmd` and `smarthome/logs` remain the only two broker topics).
+- **Producer:** `RuleEngine._add_notify_log()` in `server/services/rule_engine.py`, when a server rule executes a `notify` action.
+- **Payload shape:** Synthetic log entry pushed into `LogStore` and streamed to dashboard SSE clients:
+  ```json
+  {
+    "time": "HH:MM:SS",
+    "topic": "smarthome/rules",
+    "device": "SYSTEM",
+    "id": "",
+    "action": "RULE_FIRED",
+    "success": true,
+    "data": { "rule": "<rule-name>", "message": "<text>" },
+    "raw": "[RULE] <rule-name>: <text>"
+  }
+  ```
+- **Loop prevention:** `RuleEngine.handle_log()` ignores entries whose `topic` equals `smarthome/rules`.

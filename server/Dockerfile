@@ -10,6 +10,11 @@ WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
+# Non-root user (uid/gid 1000 matches the typical host user that owns the
+# bind-mounted ./server/data volume, so runtime rule persistence stays writable)
+RUN groupadd --gid 1000 appuser \
+    && useradd --uid 1000 --gid 1000 --create-home appuser
+
 # Install Python dependencies
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
@@ -17,8 +22,21 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy application source code
 COPY . .
 
+# Entrypoint seeds rules.json from the tracked example on first start
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh \
+    && mkdir -p /app/data \
+    && chown -R appuser:appuser /app
+
+USER appuser
+
 # Expose web dashboard port
 EXPOSE 5000
 
-# Run web service
+# Health check: the /api/info endpoint must respond over loopback
+HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
+    CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/api/info', timeout=4)" || exit 1
+
+# Run web service (entrypoint seeds /app/data/rules.json if missing)
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["python3", "main.py"]

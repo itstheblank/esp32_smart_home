@@ -19,8 +19,8 @@ void Door::init(uint8_t deviceId, uint8_t servoPin)
 bool Door::executeAction(DoorAction action)
 {
   isOpen = (action == DoorAction::DOOR_OPEN);
-  servo.write(isOpen ? 180 : 0);
-  Serial.printf("=> Door (id=%u, pin=%u) -> %s (%d degrees)\n", id, pin, isOpen ? "OPEN" : "CLOSE", isOpen ? 180 : 0);
+  servo.write(isOpen ? 90 : 0);
+  Serial.printf("=> Door (id=%u, pin=%u) -> %s (%d degrees)\n", id, pin, isOpen ? "OPEN" : "CLOSE", isOpen ? 90 : 0);
   LogService::instance().logAction("DOOR", id, isOpen ? "OPEN" : "CLOSE", true);
   return true;
 }

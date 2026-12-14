@@ -19,10 +19,58 @@ vi.mock('expo-font', () => ({
 }));
 
 const mockBox = (name: string) => {
-  const Comp = ({ children }: any) => React.createElement('div', { 'data-rn': name }, children);
+  const Comp = ({ children, ...rest }: any) =>
+    React.createElement('div', { 'data-rn': name, 'data-testid': rest.testID }, children);
   Comp.displayName = name;
   return Comp;
 };
+
+const MockTouchableOpacity = ({ onPress, disabled, children, ...rest }: any) =>
+  React.createElement(
+    'button',
+    {
+      'data-rn': 'TouchableOpacity',
+      'data-testid': rest.testID,
+      onClick: () => {
+        if (!disabled) onPress?.();
+      },
+      disabled: !!disabled,
+    },
+    children
+  );
+MockTouchableOpacity.displayName = 'TouchableOpacity';
+
+const MockTextInput = ({
+  value,
+  onChangeText,
+  placeholder,
+  disabled,
+  editable,
+  secureTextEntry,
+  type,
+  ...rest
+}: any) =>
+  React.createElement('input', {
+    'data-rn': 'TextInput',
+    'data-testid': rest.testID,
+    value: value ?? '',
+    placeholder,
+    type: secureTextEntry ? 'password' : (type ?? 'text'),
+    disabled: disabled === true || editable === false,
+    onChange: (event: any) => onChangeText?.(event?.target?.value ?? ''),
+  });
+MockTextInput.displayName = 'TextInput';
+
+const MockSwitch = ({ value, onValueChange, disabled, ...rest }: any) =>
+  React.createElement('input', {
+    'data-rn': 'Switch',
+    type: 'checkbox',
+    'data-testid': rest.testID,
+    checked: !!value,
+    disabled: !!disabled,
+    onChange: () => onValueChange?.(!value),
+  });
+MockSwitch.displayName = 'Switch';
 
 vi.mock('react-native-svg', () => ({
   default: ({ children }: any) => React.createElement('svg', null, children),
@@ -40,21 +88,27 @@ vi.mock('react-native-svg', () => ({
 vi.mock('react-native', () => ({
   View: mockBox('View'),
   Text: ({ children }: any) => React.createElement('span', null, children),
-  TouchableOpacity: mockBox('TouchableOpacity'),
   TouchableWithoutFeedback: mockBox('TouchableWithoutFeedback'),
   ScrollView: mockBox('ScrollView'),
-  TextInput: () => React.createElement('input'),
-  Switch: () => React.createElement('input', { type: 'checkbox' }),
+  TextInput: MockTextInput,
+  Switch: MockSwitch,
+  Pressable: MockTouchableOpacity,
+  TouchableOpacity: MockTouchableOpacity,
   ActivityIndicator: mockBox('ActivityIndicator'),
-  Modal: ({ visible, children }: any) => (visible ? React.createElement('div', null, children) : null),
+  Modal: ({ visible, children }: any) =>
+    visible ? React.createElement('div', null, children) : null,
   FlatList: ({ data = [], renderItem, ListEmptyComponent }: any) =>
     data.length === 0
-      ? ListEmptyComponent ?? null
+      ? (ListEmptyComponent ?? null)
       : React.createElement(
           'div',
           null,
           data.map((item: any, index: number) =>
-            React.createElement(React.Fragment, { key: item?.id ?? index }, renderItem({ item, index }))
+            React.createElement(
+              React.Fragment,
+              { key: item?.id ?? index },
+              renderItem({ item, index })
+            )
           )
         ),
   Platform: {
@@ -140,5 +194,29 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
     clear: vi.fn(async () => {
       memoryStore.clear();
     }),
+  },
+}));
+
+// Clean default mocks for the native notification / haptics bridges
+// (Phase 4 - Task 3). Individual tests re-configure these via vi.mocked().
+vi.mock('expo-notifications', () => ({
+  setNotificationHandler: vi.fn(),
+  getPermissionsAsync: vi.fn(async () => ({ granted: true, status: 'granted' })),
+  requestPermissionsAsync: vi.fn(async () => ({ granted: true, status: 'granted' })),
+  scheduleNotificationAsync: vi.fn(async () => 'mock-notification-id'),
+  cancelScheduledNotificationAsync: vi.fn(async () => undefined),
+}));
+
+vi.mock('expo-haptics', () => ({
+  notificationAsync: vi.fn(async () => undefined),
+  impactAsync: vi.fn(async () => undefined),
+  selectionAsync: vi.fn(async () => undefined),
+  NotificationFeedbackType: { Success: 'success', Warning: 'warning', Error: 'error' },
+  ImpactFeedbackStyle: {
+    Light: 'light',
+    Medium: 'medium',
+    Heavy: 'heavy',
+    Rigid: 'rigid',
+    Soft: 'soft',
   },
 }));

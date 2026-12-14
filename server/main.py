@@ -10,9 +10,11 @@ from http.server import HTTPServer
 from socketserver import ThreadingMixIn
 
 from config import Config
+from services.event_db import EventDatabase
 from services.log_store import LogStore
 from services.mqtt_service import MqttService
 from services.rule_engine import RuleEngine
+from services.rfid_store import RfidWhitelistStore
 from controllers.api_controller import ApiController
 
 try:
@@ -73,11 +75,16 @@ def main():
         print("============================================\n")
 
     # 1. Initialize Services
-    log_store = LogStore(max_history=Config.MAX_LOG_HISTORY)
+    event_db = EventDatabase(db_path=Config.DB_FILE, max_events=Config.MAX_DB_EVENTS)
+    log_store = LogStore(max_history=Config.MAX_LOG_HISTORY, event_db=event_db)
     mqtt_service = MqttService(
         log_store=log_store,
         broker_host=Config.BROKER_HOST,
-        broker_port=Config.BROKER_PORT
+        broker_port=Config.BROKER_PORT,
+        username=Config.MQTT_USERNAME,
+        password=Config.MQTT_PASSWORD,
+        tls_ca_certs=Config.MQTT_TLS_CA,
+        tls_insecure=Config.MQTT_TLS_INSECURE,
     )
     rule_engine = RuleEngine(
         mqtt_service=mqtt_service,
@@ -85,11 +92,16 @@ def main():
         rules_file=Config.RULES_FILE,
         max_events=Config.MAX_RULE_EVENTS
     )
+    rfid_store = RfidWhitelistStore(rfid_file=Config.RFID_FILE)
 
     # 2. Inject dependencies into Controller
     ApiController.log_store = log_store
     ApiController.mqtt_service = mqtt_service
     ApiController.rule_engine = rule_engine
+    ApiController.rfid_store = rfid_store
+    # Task 4: HTTP API protection (empty token = auth disabled, "*" = any origin).
+    ApiController.auth_token = Config.SERVER_AUTH_TOKEN
+    ApiController.cors_allowed_origins = Config.CORS_ALLOWED_ORIGINS
 
     # 3. Evaluate every incoming log against the rules
     log_store.add_listener(rule_engine.handle_log)
@@ -108,6 +120,7 @@ def main():
     finally:
         mqtt_service.stop()
         httpd.server_close()
+        event_db.close()
         print("Service stopped.")
 
 

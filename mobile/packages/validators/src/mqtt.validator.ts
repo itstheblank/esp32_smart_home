@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   ASYNC_CONFIG,
+  COMMANDABLE_DEVICES,
   LIGHT_COMMANDS,
   LIGHT_STATES,
   DOOR_COMMANDS,
@@ -187,6 +188,122 @@ export function parseAccessEventPayload(
     }
     return { success: true, data: parsed.data as AccessEventInput };
   } catch {
+    return {
+      success: false,
+      error: "Nội dung gói tin không phải định dạng JSON hợp lệ",
+    };
+  }
+}
+
+const NonArrayRecordSchema = z.record(z.string(), z.unknown());
+
+/** RFID_TAG_DETECTED event data payload (`data` field inside smarthome/logs) */
+export const RfidTagDataSchema = z.object({
+  tagId: z
+    .string()
+    .trim()
+    .regex(
+      /^[0-9A-Fa-f]{2,16}$/,
+      "tagId phải là chuỗi Hex từ 2 đến 16 ký tự (vd: A1B2C3D4)",
+    ),
+  tagLen: z
+    .number()
+    .int()
+    .positive()
+    .max(8, "tagLen không được vượt quá 8 bytes UID"),
+});
+export type RfidTagData = z.infer<typeof RfidTagDataSchema>;
+
+/** Command JSON published to `smarthome/cmd` */
+export const MqttCommandV2Schema = z
+  .object({
+    device: z.enum(COMMANDABLE_DEVICES),
+    id: z.number().int().nonnegative(),
+    action: z.string().min(1),
+    data: NonArrayRecordSchema.default({}),
+  })
+  .superRefine((val, ctx) => {
+    if (
+      val.device === "LIGHT" &&
+      !(LIGHT_COMMANDS as readonly string[]).includes(val.action)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["action"],
+        message: `Hành động LIGHT không hợp lệ: ${val.action}`,
+      });
+    }
+    if (
+      val.device === "DOOR" &&
+      !(DOOR_COMMANDS as readonly string[]).includes(val.action)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["action"],
+        message: `Hành động DOOR không hợp lệ: ${val.action}`,
+      });
+    }
+  });
+export type MqttCommandV2Input = z.infer<typeof MqttCommandV2Schema>;
+
+/** Validate an outbound/inbound v2 command object against `MqttCommandV2Schema`. */
+export function validateMqttCommandV2(input: unknown): {
+  success: boolean;
+  data?: MqttCommandPayload;
+  error?: string;
+} {
+  const parsed = MqttCommandV2Schema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      success: false,
+      error: parsed.error.issues.map((i) => i.message).join(", "),
+    };
+  }
+  return { success: true, data: parsed.data as MqttCommandPayload };
+}
+
+/** Log JSON published to `smarthome/logs` */
+export const MqttLogV2Schema = z.object({
+  device: z.string().min(1),
+  id: z.number().int().nonnegative(),
+  action: z.string().min(1),
+  success: z.boolean(),
+  data: NonArrayRecordSchema,
+});
+export type MqttLogV2 = z.infer<typeof MqttLogV2Schema>;
+
+/**
+ * Parse and validate a raw `smarthome/logs` payload against contract v2.0.0,
+ * enforcing the 192-byte UTF-8 serialization limit.
+ */
+export function parseMqttLogV2Payload(raw: string): {
+  success: boolean;
+  data?: MqttLogPayload;
+  error?: string;
+} {
+  if (typeof raw !== "string") {
+    return {
+      success: false,
+      error: "Payload phải là chuỗi JSON",
+    };
+  }
+  if (utf8ByteLength(raw) > ASYNC_CONFIG.MAX_LOG_PAYLOAD_BYTES) {
+    return {
+      success: false,
+      error: `Gói tin vượt quá giới hạn ${ASYNC_CONFIG.MAX_LOG_PAYLOAD_BYTES} bytes`,
+    };
+  }
+  try {
+    const json: unknown = JSON.parse(raw);
+    const parsed = MqttLogV2Schema.safeParse(json);
+    if (!parsed.success) {
+      return {
+        success: false,
+        error: parsed.error.issues.map((i) => i.message).join(", "),
+      };
+    }
+    return { success: true, data: parsed.data as MqttLogPayload };
+  } catch (_e) {
     return {
       success: false,
       error: "Nội dung gói tin không phải định dạng JSON hợp lệ",

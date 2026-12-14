@@ -1,6 +1,7 @@
 #include "log_service.h"
 #include "mqtt_service.h"
 #include "config.h"
+#include "devices/sensors/rfid_reader_events.h"
 #include <Arduino.h>
 #include <stdio.h>
 
@@ -33,14 +34,20 @@ bool LogService::logAction(const char *device, uint8_t id, const char *action, b
 bool LogService::logRfid(uint8_t id, const uint8_t *tagId, uint8_t tagLen, bool success)
 {
   char hex[17] = {0};
-  uint8_t len = tagLen < 8 ? tagLen : 8;
-  for (uint8_t i = 0; i < len; i++)
-  {
-    snprintf(&hex[i * 2], 3, "%02X", tagId[i]);
-  }
+  // A null tagId must never pair a non-zero tagLen with an empty hex string.
+  uint8_t len = (tagId != nullptr && tagLen > 0) ? (tagLen < 8 ? tagLen : 8) : 0;
+  if (len > 0)
+    rfid_format_uid_hex(tagId, len, hex, sizeof(hex));
 
-  char dataJson[64];
-  snprintf(dataJson, sizeof(dataJson), "{\"tagId\":\"%s\",\"tagLen\":%u}", hex, len);
+  char dataJson[96];
+  int n = snprintf(dataJson, sizeof(dataJson),
+                   "{\"tagId\":\"%s\",\"tagLen\":%u,\"result\":\"%s\"}",
+                   hex, len, success ? "GRANTED" : "DENIED");
+  if (n < 0 || (size_t)n >= sizeof(dataJson))
+  {
+    Serial.println("=> ERROR: RFID dataJson exceeded buffer size, dropped!");
+    return false;
+  }
   return logAction("RFID_READER", id, "RFID_TAG_DETECTED", success, dataJson);
 }
 

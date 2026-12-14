@@ -47,6 +47,26 @@
         "tagLenMax": 8,
         "tagIdPattern": "^[0-9A-F]{2,16}$",
         "tagIdHexCharsPerByte": 2
+      },
+      "rfidDataSchema": {
+        "tagId": "string (uppercase hex UID without separators, 2..16 chars)",
+        "tagLen": "integer (raw UID byte count, e.g. 4 for 8 hex chars, max 8)",
+        "result": ["GRANTED", "DENIED"],
+        "notes": "Firmware sets success=true for GRANTED and success=false for DENIED; mobile reads data.result if present and falls back to success."
+      }
+    }
+  ],
+  "serverInternalTopics": [
+    {
+      "topic": "smarthome/rules",
+      "transport": "in_memory_sse_only",
+      "publishedToMqttBroker": false,
+      "producer": "server/services/rule_engine.py (_add_notify_log)",
+      "device": "SYSTEM",
+      "actions": ["RULE_FIRED"],
+      "dataSchema": {
+        "rule": "string",
+        "message": "string"
       }
     }
   ]

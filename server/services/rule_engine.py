@@ -1,11 +1,17 @@
+import copy
+import ipaddress
 import json
+import math
 import os
+import socket
+import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 import uuid
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 try:
     from rich.console import Console
@@ -15,7 +21,7 @@ except ImportError:
     console = None
     HAS_RICH = False
 
-from config import Config
+from config import Config, validate_command_payload
 
 OPERATORS = [
     "eq", "neq", "gt", "gte", "lt", "lte",
@@ -24,6 +30,67 @@ OPERATORS = [
 ACTION_TYPES = ["command", "notify", "webhook"]
 LOGIC_MODES = ["AND", "OR"]
 ENTRY_FIELDS = ["device", "id", "action", "topic", "time", "success", "data", "raw"]
+
+
+def _is_blocked_ip(ip_obj: ipaddress._BaseAddress) -> bool:
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    return ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_unspecified
+
+
+def _validate_webhook_url(url: str) -> str:
+    """Validate webhook URL scheme/host and reject loopback or link-local/metadata SSRF targets."""
+    parsed = urllib.parse.urlparse(url)
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("Webhook action requires a valid 'url' (http/https)")
+    try:
+        port = parsed.port
+    except ValueError:
+        raise ValueError("Webhook action 'url' has an invalid port")
+
+    hostname = parsed.hostname.rstrip(".").lower()
+    if hostname == "localhost" or hostname.endswith(".localhost") or hostname == "0.0.0.0":
+        raise ValueError(f"Webhook target host '{hostname}' is not allowed")
+
+    ip_literal_str = hostname.split("%", 1)[0]
+    try:
+        ip_obj = ipaddress.ip_address(ip_literal_str)
+    except ValueError:
+        ip_obj = None
+
+    if ip_obj is not None:
+        if _is_blocked_ip(ip_obj):
+            raise ValueError(f"Webhook target IP '{ip_literal_str}' is in a blocked range")
+        return url
+
+    target_port = port if port is not None else (443 if scheme == "https" else 80)
+    try:
+        addr_infos = socket.getaddrinfo(hostname, target_port, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        return url
+
+    for info in addr_infos:
+        sockaddr = info[4]
+        if not sockaddr:
+            continue
+        resolved_ip_str = str(sockaddr[0]).split("%", 1)[0]
+        try:
+            resolved_ip = ipaddress.ip_address(resolved_ip_str)
+        except ValueError:
+            continue
+        if _is_blocked_ip(resolved_ip):
+            raise ValueError(
+                f"Webhook target host '{hostname}' resolves to blocked IP '{resolved_ip_str}'"
+            )
+
+    return url
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validate_webhook_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 class RuleEngine:
@@ -49,6 +116,7 @@ class RuleEngine:
 
         self._rules: List[Dict] = []
         self._events: List[Dict] = []
+        self._timers: Dict[Tuple[str, int], threading.Timer] = {}
         self._lock = threading.RLock()
 
         self._load_rules()
@@ -70,21 +138,45 @@ class RuleEngine:
             self._print(f"WARNING: Could not load rules file ({e}). Starting with empty rule set.")
 
     def _save_rules(self) -> None:
+        tmp_path = None
         try:
-            os.makedirs(os.path.dirname(self.rules_file), exist_ok=True)
+            rules_dir = os.path.dirname(os.path.abspath(self.rules_file))
+            os.makedirs(rules_dir, exist_ok=True)
             with self._lock:
                 snapshot = json.dumps(self._rules, indent=2)
-            with open(self.rules_file, "w", encoding="utf-8") as f:
-                f.write(snapshot)
+                fd, tmp_path = tempfile.mkstemp(
+                    prefix=f".{os.path.basename(self.rules_file)}.",
+                    suffix=".tmp",
+                    dir=rules_dir,
+                )
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(snapshot)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp_path, self.rules_file)
+                tmp_path = None
         except Exception as e:
             self._print(f"WARNING: Could not save rules file ({e})")
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+
+    def _cancel_rule_timers(self, rule_id: str) -> None:
+        with self._lock:
+            keys = [k for k in self._timers if k[0] == rule_id]
+            for k in keys:
+                timer = self._timers.pop(k, None)
+                if timer is not None:
+                    timer.cancel()
 
     # ------------------------------------------------------------------
     # CRUD API
     # ------------------------------------------------------------------
     def list_rules(self) -> List[Dict]:
         with self._lock:
-            return [dict(r) for r in self._rules]
+            return [copy.deepcopy(r) for r in self._rules]
 
     def create_rule(self, spec: Dict) -> Dict:
         rule = self._validate(spec)
@@ -94,20 +186,22 @@ class RuleEngine:
         rule["triggerCount"] = 0
         with self._lock:
             self._rules.append(rule)
-        self._save_rules()
-        self._print(f"Rule created: '{rule['name']}' ({rule['id']})")
-        return dict(rule)
+            self._save_rules()
+            saved = copy.deepcopy(rule)
+        self._print(f"Rule created: '{saved['name']}' ({saved['id']})")
+        return saved
 
     def update_rule(self, rule_id: str, spec: Dict) -> Optional[Dict]:
         updates = self._validate(spec)
         with self._lock:
             for i, existing in enumerate(self._rules):
                 if existing.get("id") == rule_id:
+                    self._cancel_rule_timers(rule_id)
                     merged = {**existing, **updates, "id": rule_id}
                     self._rules[i] = merged
                     self._save_rules()
                     self._print(f"Rule updated: '{merged['name']}' ({rule_id})")
-                    return dict(merged)
+                    return copy.deepcopy(merged)
         return None
 
     def delete_rule(self, rule_id: str) -> bool:
@@ -115,8 +209,10 @@ class RuleEngine:
             before = len(self._rules)
             self._rules = [r for r in self._rules if r.get("id") != rule_id]
             removed = len(self._rules) < before
+            if removed:
+                self._cancel_rule_timers(rule_id)
+                self._save_rules()
         if removed:
-            self._save_rules()
             self._print(f"Rule deleted: {rule_id}")
         return removed
 
@@ -125,14 +221,16 @@ class RuleEngine:
             for r in self._rules:
                 if r.get("id") == rule_id:
                     r["enabled"] = bool(enabled)
+                    if not r["enabled"]:
+                        self._cancel_rule_timers(rule_id)
                     self._save_rules()
-                    return dict(r)
+                    return copy.deepcopy(r)
         return None
 
     def list_events(self) -> List[Dict]:
         """Returns recent trigger events, newest first."""
         with self._lock:
-            events = list(self._events)
+            events = copy.deepcopy(self._events)
         events.reverse()
         return events
 
@@ -158,6 +256,8 @@ class RuleEngine:
         rule_id_val = match.get("id")
         parsed_id = None
         if rule_id_val not in (None, ""):
+            if isinstance(rule_id_val, (bool, float)):
+                raise ValueError("Match 'id' must be an integer")
             try:
                 parsed_id = int(rule_id_val)
             except (TypeError, ValueError):
@@ -200,29 +300,39 @@ class RuleEngine:
             if a_type not in ACTION_TYPES:
                 raise ValueError(f"Unknown action type '{a_type}'. Allowed: {', '.join(ACTION_TYPES)}")
             if a_type == "command":
-                device = str(action.get("device") or "").strip().upper()
-                cmd_action = str(action.get("action") or "").strip()
-                if not device or not cmd_action:
-                    raise ValueError("Command action requires 'device' and 'action'")
+                data = action["data"] if "data" in action else {}
+                dev_id = action.get("id", 1)
+                norm_device, norm_id, norm_action, norm_data, _ = validate_command_payload(
+                    action.get("device"),
+                    dev_id,
+                    action.get("action"),
+                    data,
+                )
+                if norm_device == "DOOR" and norm_action == "OPEN":
+                    raise ValueError(
+                        "Protected policy: dynamic rules cannot issue DOOR OPEN (RFID whitelist only)"
+                    )
+                dur_raw = action.get("durationSec", 0)
+                if isinstance(dur_raw, bool):
+                    raise ValueError("Command action 'durationSec' must be a number")
                 try:
-                    dev_id = int(action.get("id", 1))
-                except (TypeError, ValueError):
-                    raise ValueError("Command action 'id' must be an integer")
-                data = action.get("data") or {}
-                if not isinstance(data, dict):
-                    raise ValueError("Command action 'data' must be an object")
-                try:
-                    duration = float(action.get("durationSec") or 0)
+                    duration = float(dur_raw or 0)
                 except (TypeError, ValueError):
                     raise ValueError("Command action 'durationSec' must be a number")
-                if duration < 0:
+                if math.isnan(duration) or math.isinf(duration) or duration < 0:
                     raise ValueError("Command action 'durationSec' must be >= 0")
-                off_action = str(action.get("offAction") or "").strip()
-                if duration > 0 and not off_action:
-                    raise ValueError("Timed command (durationSec > 0) requires 'offAction' (e.g. OFF / CLOSE)")
+                off_action = str(action.get("offAction") or "").strip().upper()
+                if duration > 0:
+                    if not off_action:
+                        raise ValueError("Timed command (durationSec > 0) requires 'offAction' (e.g. OFF / CLOSE)")
+                    validate_command_payload(norm_device, norm_id, off_action, norm_data)
+                    if norm_device == "DOOR" and off_action == "OPEN":
+                        raise ValueError(
+                            "Protected policy: dynamic rules cannot issue DOOR OPEN (RFID whitelist only)"
+                        )
                 clean_actions.append({
-                    "type": "command", "device": device, "id": dev_id,
-                    "action": cmd_action, "data": data,
+                    "type": "command", "device": norm_device, "id": norm_id,
+                    "action": norm_action, "data": norm_data,
                     "durationSec": duration, "offAction": off_action,
                 })
             elif a_type == "notify":
@@ -231,20 +341,21 @@ class RuleEngine:
                     "message": str(action.get("message") or "")[:300],
                 })
             elif a_type == "webhook":
-                url = str(action.get("url") or "").strip()
-                if not url.startswith(("http://", "https://")):
-                    raise ValueError("Webhook action requires a valid 'url' (http/https)")
-                payload = action.get("payload") or {}
+                url = _validate_webhook_url(str(action.get("url") or "").strip())
+                payload = action["payload"] if "payload" in action else {}
                 if not isinstance(payload, dict):
                     raise ValueError("Webhook action 'payload' must be an object")
                 clean_actions.append({"type": "webhook", "url": url, "payload": payload})
         clean["actions"] = clean_actions
 
+        cooldown_raw = spec.get("cooldownSec", 0)
+        if isinstance(cooldown_raw, bool):
+            raise ValueError("'cooldownSec' must be a number")
         try:
-            cooldown = float(spec.get("cooldownSec", 0) or 0)
+            cooldown = float(cooldown_raw or 0)
         except (TypeError, ValueError):
             raise ValueError("'cooldownSec' must be a number")
-        if cooldown < 0:
+        if math.isnan(cooldown) or math.isinf(cooldown) or cooldown < 0:
             raise ValueError("'cooldownSec' must be >= 0")
         clean["cooldownSec"] = cooldown
 
@@ -277,9 +388,10 @@ class RuleEngine:
                     stored["lastTriggeredTs"] = now
                     stored["lastTriggered"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                     stored["triggerCount"] = int(stored.get("triggerCount", 0)) + 1
+                    rule_snapshot = copy.deepcopy(stored)
 
-                results = self._execute_actions(stored, entry)
-                self._record_event(stored, entry, results)
+                results = self._execute_actions(rule_snapshot, entry)
+                self._record_event(rule_snapshot, entry, results)
                 self._save_rules()
         except Exception as e:
             self._print(f"Rule evaluation error: {e}")
@@ -418,7 +530,8 @@ class RuleEngine:
     # ------------------------------------------------------------------
     def _execute_actions(self, rule: Dict, entry: Dict) -> List[Dict]:
         results = []
-        for action in rule.get("actions", []):
+        rule_id = rule["id"]
+        for action_index, action in enumerate(rule.get("actions", [])):
             a_type = action.get("type")
             try:
                 if a_type == "command":
@@ -435,11 +548,21 @@ class RuleEngine:
                     })
                     duration = float(action.get("durationSec") or 0)
                     if ok and duration > 0:
-                        timer = threading.Timer(
-                            duration, self._send_revert_command, args=(rule, action)
-                        )
-                        timer.daemon = True
-                        timer.start()
+                        timer_key = (rule_id, action_index)
+                        with self._lock:
+                            existing_timer = self._timers.pop(timer_key, None)
+                            if existing_timer is not None:
+                                existing_timer.cancel()
+                            current_rule = self._find(rule_id)
+                            if current_rule and current_rule.get("enabled", False):
+                                timer = threading.Timer(
+                                    duration,
+                                    self._send_revert_command,
+                                    args=(rule_id, action_index, rule["name"], copy.deepcopy(action)),
+                                )
+                                timer.daemon = True
+                                self._timers[timer_key] = timer
+                                timer.start()
                 elif a_type == "notify":
                     self._add_notify_log(rule, action)
                     results.append({"type": "notify", "status": "ok"})
@@ -452,14 +575,23 @@ class RuleEngine:
                 results.append({"type": a_type, "status": "error", "detail": str(e)})
         return results
 
-    def _send_revert_command(self, rule: Dict, action: Dict) -> None:
+    def _send_revert_command(self, rule_id: str, action_index: int, rule_name: str, action: Dict) -> None:
         """Fires after durationSec: sends the follow-up command (e.g. OFF / CLOSE)."""
+        timer_key = (rule_id, action_index)
+        with self._lock:
+            if self._timers.get(timer_key) is not threading.current_thread():
+                return
+            self._timers.pop(timer_key, None)
+            current_rule = self._find(rule_id)
+            if not current_rule or not current_rule.get("enabled", False):
+                return
+
         ok = self.mqtt_service.send_command(
             action["device"], action["id"], action["offAction"], action.get("data") or {}
         )
         state = "sent" if ok else "FAILED (MQTT not connected)"
         self._print(
-            f"Timed revert for rule '{rule['name']}': "
+            f"Timed revert for rule '{rule_name}': "
             f"{action['device']} {action['id']} -> {action['offAction']} {state}"
         )
 
@@ -497,7 +629,9 @@ class RuleEngine:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            _validate_webhook_url(action["url"])
+            opener = urllib.request.build_opener(_SafeRedirectHandler())
+            with opener.open(req, timeout=5) as resp:
                 self._print(f"Webhook for rule '{rule['name']}' responded {resp.status}")
         except Exception as e:
             self._print(f"Webhook for rule '{rule['name']}' failed: {e}")

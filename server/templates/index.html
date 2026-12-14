@@ -11,7 +11,7 @@
     <header>
       <div>
         <h1>🏠 Smart Home Test Center</h1>
-        <small class="text-muted">Broker: <span id="brokerInfo">Connecting...</span></small>
+        <small class="text-muted">Broker: <span id="brokerInfo">Connecting...</span> · Stream: <span id="sseStatus">Connecting...</span></small>
       </div>
       <div class="header-right">
         <nav class="top-nav">
@@ -42,14 +42,11 @@
           <select id="custDevice">
             <option value="LIGHT">LIGHT</option>
             <option value="DOOR">DOOR</option>
-            <option value="MOTION_SENSOR">MOTION_SENSOR</option>
-            <option value="RFID_READER">RFID_READER</option>
-            <option value="SYSTEM">SYSTEM</option>
           </select>
         </div>
         <div class="form-group" style="width: 70px;">
           <label for="custId">ID</label>
-          <input type="number" id="custId" value="1" min="0">
+          <input type="number" id="custId" value="1" min="0" max="255">
         </div>
         <div class="form-group">
           <label for="custAction">Action</label>
