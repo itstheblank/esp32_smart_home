@@ -1,5 +1,6 @@
 #include "mqtt_service.h"
 #include "network.h"
+#include "security_policy.h"
 #include <string.h>
 
 static const unsigned long RECONNECT_INTERVAL_MS = 5000;
@@ -82,6 +83,23 @@ void MqttService::begin(const char *broker, int port, const char *id, const char
   commandCount = 0;
   lastAttempt = 0;
 
+#if SMARTHOME_MQTT_TLS
+  // Task H1, fail closed: with TLS on, refuse to ever connect unless the
+  // port is valid and broker credentials plus a CA certificate are present.
+  // The security/error log stays local (Serial only, no secrets printed).
+  tlsReady = security_policy::mqtt_tls_config_valid(port, username, password, SMARTHOME_CA_PEM);
+  if (!tlsReady)
+  {
+    Serial.println("=> ERROR: MQTTS fail-closed: SMARTHOME_MQTT_TLS requires a valid port, "
+                   "non-empty MQTT username/password and a non-empty SMARTHOME_CA_PEM. "
+                   "MQTT connection disabled.");
+  }
+  else
+  {
+    wifiClient.setCACert(SMARTHOME_CA_PEM);
+  }
+#endif
+
   client.setClient(wifiClient);
   client.setServer(broker, port);
   client.setKeepAlive(MQTT_KEEP_ALIVE_S);
@@ -126,6 +144,28 @@ void MqttService::loop()
 {
   if (!network_connected())
     return;
+
+#if SMARTHOME_MQTT_TLS
+  if (!tlsReady)
+    return; // fail closed: no connection attempts while the TLS policy fails
+
+  // Medium (Phase 5H review): WiFiClientSecure checks the broker certificate
+  // validity window against the wall clock, so never start a TLS handshake
+  // before SNTP has synced (time(nullptr) stays near epoch 0 until then).
+  // The wait is non-blocking: this branch returns immediately and is
+  // re-evaluated every cycle, so the handshake starts as soon as the clock is
+  // valid while sensors/automation keep running.
+  if (!client.connected() && !network_time_synced())
+  {
+    static unsigned long lastClockLogMs = 0;
+    if (millis() - lastClockLogMs > RECONNECT_INTERVAL_MS)
+    {
+      Serial.println("=> MQTTS: SNTP time not synced yet, deferring TLS handshake");
+      lastClockLogMs = millis();
+    }
+    return;
+  }
+#endif
 
   if (client.connected())
   {

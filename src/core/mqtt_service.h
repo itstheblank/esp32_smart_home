@@ -2,8 +2,21 @@
 #define MQTT_SERVICE_H
 
 #include <Arduino.h>
-#include <WiFiClient.h>
 #include <PubSubClient.h>
+
+#include "security_policy.h" // canonical SMARTHOME_MQTT_TLS default (review nit #7)
+
+// Phase 5H (Task H1): SMARTHOME_MQTT_TLS=1 (env wt32-eth01-secure) switches
+// the transport to WiFiClientSecure validated against SMARTHOME_CA_PEM; the
+// legacy env keeps the plain WiFiClient. The flag default lives in
+// security_policy.h so it cannot diverge from config.cpp's port default.
+
+#if SMARTHOME_MQTT_TLS
+#include <WiFiClientSecure.h>
+#include "tls_cert.h"
+#else
+#include <WiFiClient.h>
+#endif
 
 typedef void (*CommandHandler)(const char *payload, unsigned int length);
 
@@ -21,7 +34,9 @@ public:
 
   // Task 4: `username`/`password` are optional (default nullptr) so existing
   // 4-argument callers stay compatible; empty/absent credentials connect
-  // anonymously exactly as before.
+  // anonymously exactly as before. With SMARTHOME_MQTT_TLS=1 they are
+  // mandatory: begin() fails closed and never connects when they or the CA
+  // certificate are missing (security_policy::mqtt_tls_config_valid).
   void begin(const char *broker, int port, const char *clientId, const char *lwtTopic,
              const char *username = nullptr, const char *password = nullptr);
   void loop();
@@ -35,7 +50,11 @@ private:
 
   static const int MAX_COMMANDS = 8;
 
+#if SMARTHOME_MQTT_TLS
+  WiFiClientSecure wifiClient;
+#else
   WiFiClient wifiClient;
+#endif
   PubSubClient client;
   const char *clientId = nullptr;
   const char *lwtTopic = nullptr;
@@ -45,6 +64,9 @@ private:
   CommandHandler commandHandlers[MAX_COMMANDS] = {nullptr};
   int commandCount = 0;
   unsigned long lastAttempt = 0;
+  // Phase 5H: false while SMARTHOME_MQTT_TLS=1 and the TLS policy failed
+  // (missing credentials/CA or invalid port); loop() then never connects.
+  bool tlsReady = true;
 };
 
 #endif // MQTT_SERVICE_H

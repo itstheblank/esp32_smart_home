@@ -1,7 +1,11 @@
 #include "ota_service.h"
 
+#include "security_policy.h"
+
+// Phase 5H (Task H2): OTA is OFF by default. Only the wt32-eth01-ota env opts
+// in with -DENABLE_OTA=1 (explicit build-time opt-in).
 #ifndef ENABLE_OTA
-#define ENABLE_OTA 1
+#define ENABLE_OTA 0
 #endif
 
 #if ENABLE_OTA
@@ -11,9 +15,16 @@
 static const char *otaHostname = "esp32-smarthome-core";
 static const char *otaPassword = "";
 static bool otaInitialized = false;
+// Fail-closed gate decided in ota_begin(): stays false unless ENABLE_OTA=1
+// AND a non-empty password was provided (security_policy::ota_decision).
+static bool otaAllowed = false;
 
 static void initOta()
 {
+  if (!otaAllowed)
+  {
+    return;
+  }
   if (otaHostname != nullptr && otaHostname[0] != '\0')
   {
     ArduinoOTA.setHostname(otaHostname);
@@ -57,6 +68,16 @@ void ota_begin(const char *hostname, const char *password)
 #if ENABLE_OTA
   otaHostname = hostname;
   otaPassword = password;
+
+  // Task H2, fail closed: OTA enabled at build time without a password never
+  // brings ArduinoOTA up. The OTA_AUTH_ERROR handler in initOta() remains as
+  // the second line of defense for wrong passwords.
+  otaAllowed = security_policy::ota_decision(true, password) == security_policy::OtaDecision::OTA_ALLOWED;
+  if (!otaAllowed)
+  {
+    Serial.println("=> ERROR: OTA fail-closed: ENABLE_OTA=1 requires a non-empty "
+                   "LOCAL_OTA_PASSWORD in src/config.local.h. ArduinoOTA disabled.");
+  }
 #else
   (void)hostname;
   (void)password;
@@ -66,7 +87,7 @@ void ota_begin(const char *hostname, const char *password)
 void ota_loop(bool wifiConnected)
 {
 #if ENABLE_OTA
-  if (!wifiConnected)
+  if (!wifiConnected || !otaAllowed)
   {
     return;
   }

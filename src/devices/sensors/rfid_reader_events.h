@@ -28,6 +28,11 @@ inline char ascii_to_upper(char ch)
   return ch;
 }
 
+inline bool non_empty_cstr(const char *s)
+{
+  return s != nullptr && s[0] != '\0';
+}
+
 inline bool equals_ignore_case(const char *a, const char *b)
 {
   if (a == nullptr || b == nullptr)
@@ -87,6 +92,33 @@ inline bool rfid_is_uid_allowed(const uint8_t *tagId,
       return true;
   }
   return false;
+}
+
+// Replay window (Phase 5H, Task H3): an identical UID re-presented within
+// this interval after the last accepted read is denied (default 10 s, longer
+// than the 5 s RFID door auto-close) so a cloned card cannot re-open the door.
+#define RFID_RETRY_DENY_MS 10000UL
+
+// Pure, wraparound-safe replay gate. Accepts when:
+//   - uid is non-empty (fail closed otherwise), and
+//   - there is no last UID, or the UID differs (case-insensitive hex), or
+//   - at least minIntervalMs of time elapsed since the last read.
+// Callers keep the last accepted UID + millis() timestamp as state and only
+// overwrite it after an accepted read (denials leave the window running).
+// The elapsed-time delta is computed in uint32_t to match the 32-bit millis()
+// of the ESP32 even when the test host has a 64-bit unsigned long.
+inline bool rfid_should_accept(const char *uid, const char *lastUid,
+                               unsigned long lastMs, unsigned long now,
+                               unsigned long minIntervalMs)
+{
+  if (!rfid_detail::non_empty_cstr(uid))
+    return false;
+  if (!rfid_detail::non_empty_cstr(lastUid))
+    return true;
+  if (!rfid_detail::equals_ignore_case(uid, lastUid))
+    return true;
+  const uint32_t elapsed = static_cast<uint32_t>(now) - static_cast<uint32_t>(lastMs);
+  return elapsed >= static_cast<uint32_t>(minIntervalMs);
 }
 
 #endif // RFID_READER_EVENTS_H

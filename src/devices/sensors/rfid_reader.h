@@ -20,6 +20,11 @@ private:
   uint8_t ssPin = 0;
   uint8_t rstPin = 0;
   MFRC522 reader;
+  // Phase 5H (Task H3) replay window state: the last UID accepted through the
+  // gate (uppercase hex) and its millis() timestamp. Updated only on accepted
+  // reads; denials leave the window running. 21 = 2*10 hex chars + NUL.
+  char lastUidHex[21] = {0};
+  unsigned long lastAcceptedMs = 0;
 };
 
 using Rfid = RfidReader;

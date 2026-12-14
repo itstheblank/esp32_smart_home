@@ -1,4 +1,5 @@
 #include "config.h"
+#include "core/security_policy.h" // canonical SMARTHOME_MQTT_TLS default (review nit #7)
 
 #if __has_include("config.local.h")
 #include "config.local.h"
@@ -32,6 +33,17 @@
 #define LOCAL_MQTT_PASSWORD ""
 #endif
 
+// Phase 5H (Task H1): TLS builds default to the secure MQTT port 8883; the
+// legacy classroom env keeps 1883. Override with LOCAL_MQTT_PORT in
+// src/config.local.h if the broker listens on a non-standard TLS port.
+#ifndef LOCAL_MQTT_PORT
+#if SMARTHOME_MQTT_TLS
+#define LOCAL_MQTT_PORT 8883
+#else
+#define LOCAL_MQTT_PORT 1883
+#endif
+#endif
+
 // ==========================================
 // NETWORK (WiFi)
 // ==========================================
@@ -49,7 +61,7 @@ const char *OTA_PASSWORD = LOCAL_OTA_PASSWORD;
 // MQTT BROKER
 // ==========================================
 const char *MQTT_BROKER = LOCAL_MQTT_BROKER;
-const int MQTT_PORT = 1883;
+const int MQTT_PORT = LOCAL_MQTT_PORT;
 const char *MQTT_CLIENT_ID = "ESP32_SmartHome_Core";
 
 // ==========================================

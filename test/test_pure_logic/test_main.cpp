@@ -315,6 +315,81 @@ void test_rfid_is_uid_allowed_rejects_bad_input()
 }
 
 // ---------------------------------------------------------------------------
+// rfid_should_accept — replay window (Phase 5H, Task H3)
+// ---------------------------------------------------------------------------
+
+void test_rfid_retry_deny_default_ms()
+{
+  TEST_ASSERT_EQUAL_UINT32(10000, RFID_RETRY_DENY_MS);
+}
+
+void test_rfid_should_accept_first_read_without_history()
+{
+  // No last UID (null or empty): every read is accepted.
+  TEST_ASSERT_TRUE(rfid_should_accept("C44E0307", nullptr, 0, 1000, RFID_RETRY_DENY_MS));
+  TEST_ASSERT_TRUE(rfid_should_accept("C44E0307", "", 0, 1000, RFID_RETRY_DENY_MS));
+}
+
+void test_rfid_should_reject_same_uid_within_window()
+{
+  // Identical UID re-presented 0ms and 9999ms after the accepted read: denied.
+  TEST_ASSERT_FALSE(rfid_should_accept("C44E0307", "C44E0307", 1000, 1000, RFID_RETRY_DENY_MS));
+  TEST_ASSERT_FALSE(rfid_should_accept("C44E0307", "C44E0307", 1000, 10999, RFID_RETRY_DENY_MS));
+}
+
+void test_rfid_should_accept_same_uid_at_window_boundary()
+{
+  // Exactly minIntervalMs elapsed (10000): the window has expired, accept.
+  TEST_ASSERT_TRUE(rfid_should_accept("C44E0307", "C44E0307", 1000, 11000, RFID_RETRY_DENY_MS));
+  TEST_ASSERT_TRUE(rfid_should_accept("C44E0307", "C44E0307", 1000, 50000, RFID_RETRY_DENY_MS));
+}
+
+void test_rfid_should_accept_different_uid_within_window()
+{
+  // A different card is never blocked by the replay window.
+  TEST_ASSERT_TRUE(rfid_should_accept("AABBCCDD", "C44E0307", 1000, 1001, RFID_RETRY_DENY_MS));
+}
+
+void test_rfid_should_treat_uid_match_case_insensitively()
+{
+  // UIDs are normalized to uppercase hex by rfid_format_uid_hex; a case-only
+  // difference still counts as the same card for the replay window.
+  TEST_ASSERT_FALSE(rfid_should_accept("c44e0307", "C44E0307", 1000, 2000, RFID_RETRY_DENY_MS));
+}
+
+void test_rfid_should_reject_null_or_empty_uid()
+{
+  // Fail closed: a null/empty UID is never accepted, even with no history.
+  TEST_ASSERT_FALSE(rfid_should_accept(nullptr, nullptr, 0, 1000, RFID_RETRY_DENY_MS));
+  TEST_ASSERT_FALSE(rfid_should_accept("", nullptr, 0, 1000, RFID_RETRY_DENY_MS));
+}
+
+void test_rfid_should_respect_custom_window()
+{
+  // minIntervalMs is a parameter: 0 disables the window entirely. The accept
+  // boundary is "elapsed >= minIntervalMs" (see the default-window test above).
+  TEST_ASSERT_TRUE(rfid_should_accept("C44E0307", "C44E0307", 1000, 1000, 0));
+  TEST_ASSERT_FALSE(rfid_should_accept("C44E0307", "C44E0307", 1000, 1499, 500));
+  TEST_ASSERT_TRUE(rfid_should_accept("C44E0307", "C44E0307", 1000, 1500, 500));
+}
+
+void test_rfid_should_handle_millis_wraparound()
+{
+  // uint32_t millis() wraps after ~49.7 days. The elapsed delta is computed
+  // in uint32_t (the device's millis() width), so unsigned subtraction stays
+  // correct across the wrap (same pattern as the motion debounce tests).
+  // last read at 4294967295, now 5000 -> wrapped delta 5001ms: still in window.
+  TEST_ASSERT_FALSE(rfid_should_accept("C44E0307", "C44E0307", 4294967295UL, 5000UL, RFID_RETRY_DENY_MS));
+  // now 9999 -> wrapped delta 10000ms: window expired, accept.
+  TEST_ASSERT_TRUE(rfid_should_accept("C44E0307", "C44E0307", 4294967295UL, 9999UL, RFID_RETRY_DENY_MS));
+  // Window spanning the wrap with the default 10s interval: last read 5000ms
+  // before the wrap (4294962296), so at now=4999 the wrapped delta is 9999ms
+  // (deny) and at now=5000 it is exactly 10000ms (accept).
+  TEST_ASSERT_FALSE(rfid_should_accept("01A203FF", "01A203FF", 4294962296UL, 4999UL, RFID_RETRY_DENY_MS));
+  TEST_ASSERT_TRUE(rfid_should_accept("01A203FF", "01A203FF", 4294962296UL, 5000UL, RFID_RETRY_DENY_MS));
+}
+
+// ---------------------------------------------------------------------------
 // LightAutomation (FR3 PIR -> light)
 // ---------------------------------------------------------------------------
 
@@ -560,6 +635,16 @@ int main()
   RUN_TEST(test_rfid_is_uid_allowed_leading_zero_hex);
   RUN_TEST(test_rfid_is_uid_allowed_seven_byte);
   RUN_TEST(test_rfid_is_uid_allowed_rejects_bad_input);
+
+  RUN_TEST(test_rfid_retry_deny_default_ms);
+  RUN_TEST(test_rfid_should_accept_first_read_without_history);
+  RUN_TEST(test_rfid_should_reject_same_uid_within_window);
+  RUN_TEST(test_rfid_should_accept_same_uid_at_window_boundary);
+  RUN_TEST(test_rfid_should_accept_different_uid_within_window);
+  RUN_TEST(test_rfid_should_treat_uid_match_case_insensitively);
+  RUN_TEST(test_rfid_should_reject_null_or_empty_uid);
+  RUN_TEST(test_rfid_should_respect_custom_window);
+  RUN_TEST(test_rfid_should_handle_millis_wraparound);
 
   RUN_TEST(test_light_automation_motion_turns_light_on);
   RUN_TEST(test_light_automation_no_retrigger_when_already_on);

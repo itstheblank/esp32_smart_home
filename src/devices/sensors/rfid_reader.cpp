@@ -54,10 +54,57 @@ RfidReaderEventData RfidReader::loop()
     return event;
   }
 
+  // Low (Phase 5H review): a corrupted anti-collision sequence can return
+  // STATUS_OK with an empty UID. Fail closed here instead of emitting a
+  // tagId:"" REPLAY_WINDOW log below; halt the card so it is not re-read.
+  if (reader.uid.size == 0)
+  {
+    Serial.println("=> RC522 PICC_Select returned an empty UID; ignoring tag");
+    reader.PICC_HaltA();
+    reader.PCD_StopCrypto1();
+    return event; // NONE
+  }
+
   event.event = RfidReaderEvent::RFID_TAG_DETECTED;
   event.tagLen = reader.uid.size < sizeof(event.tagId) ? reader.uid.size : sizeof(event.tagId);
   memcpy(event.tagId, reader.uid.uidByte, event.tagLen);
   event.authorized = rfid_is_uid_allowed(event.tagId, event.tagLen, RFID_ALLOWED_UIDS, RFID_ALLOWED_UID_COUNT);
+
+  // Phase 5H (Task H3): replay window. An identical UID re-presented within
+  // RFID_RETRY_DENY_MS of the last accepted read is logged as DENIED with
+  // reason REPLAY_WINDOW and produces no event (no door, no rule dispatch).
+  char uidHex[21];
+  if (!rfid_format_uid_hex(event.tagId, event.tagLen, uidHex, sizeof(uidHex)))
+  {
+    // Defensive: with the empty-UID guard above, tagLen is 1..8 and this
+    // cannot fail — but never fall into the REPLAY_WINDOW path with an empty
+    // uidHex (would log tagId:""); skip the tag cleanly instead.
+    Serial.println("=> RC522 UID formatting failed; ignoring tag");
+    reader.PICC_HaltA();
+    reader.PCD_StopCrypto1();
+    event.event = RfidReaderEvent::NONE;
+    event.tagLen = 0;
+    return event;
+  }
+  if (!rfid_should_accept(uidHex, lastUidHex, lastAcceptedMs, now, RFID_RETRY_DENY_MS))
+  {
+    Serial.printf("=> RFID replay denied (%s re-presented within %lu ms window)\n", uidHex, RFID_RETRY_DENY_MS);
+    LogService::instance().logRfid(id, event.tagId, event.tagLen, false, "REPLAY_WINDOW");
+
+    reader.PICC_HaltA();
+    reader.PCD_StopCrypto1();
+    RfidReaderEventData denied;
+    denied.event = RfidReaderEvent::NONE;
+    denied.tagLen = 0;
+    denied.authorized = false;
+    return denied;
+  }
+
+  // Accepted through the replay gate: remember UID + time for the next check.
+  strncpy(lastUidHex, uidHex, sizeof(lastUidHex) - 1);
+  lastUidHex[sizeof(lastUidHex) - 1] = '\0';
+  lastAcceptedMs = now;
+
   Serial.printf("=> RFID tag read (%u bytes, %s)\n", event.tagLen, event.authorized ? "GRANTED" : "DENIED");
 
   // Directly log the RFID event to smarthome/logs

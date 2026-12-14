@@ -31,7 +31,7 @@ bool LogService::logAction(const char *device, uint8_t id, const char *action, b
   return MqttService::instance().publishEvent(TOPIC_LOGS, payload);
 }
 
-bool LogService::logRfid(uint8_t id, const uint8_t *tagId, uint8_t tagLen, bool success)
+bool LogService::logRfid(uint8_t id, const uint8_t *tagId, uint8_t tagLen, bool success, const char *reason)
 {
   char hex[17] = {0};
   // A null tagId must never pair a non-zero tagLen with an empty hex string.
@@ -40,9 +40,13 @@ bool LogService::logRfid(uint8_t id, const uint8_t *tagId, uint8_t tagLen, bool 
     rfid_format_uid_hex(tagId, len, hex, sizeof(hex));
 
   char dataJson[96];
+  // reason is a compile-time literal ("REPLAY_WINDOW"), never user input.
   int n = snprintf(dataJson, sizeof(dataJson),
-                   "{\"tagId\":\"%s\",\"tagLen\":%u,\"result\":\"%s\"}",
-                   hex, len, success ? "GRANTED" : "DENIED");
+                   "{\"tagId\":\"%s\",\"tagLen\":%u,\"result\":\"%s\"%s%s%s}",
+                   hex, len, success ? "GRANTED" : "DENIED",
+                   reason ? ",\"reason\":\"" : "",
+                   reason ? reason : "",
+                   reason ? "\"" : "");
   if (n < 0 || (size_t)n >= sizeof(dataJson))
   {
     Serial.println("=> ERROR: RFID dataJson exceeded buffer size, dropped!");
