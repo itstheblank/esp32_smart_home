@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: smart-home-emqx:6.3.1
+    image: smart-home-emqx:6.2.4
     container_name: smart-home-emqx
     hostname: broker.smart-home.local
     restart: unless-stopped

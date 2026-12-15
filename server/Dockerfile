@@ -10,6 +10,11 @@ WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
+# Patch Debian slim OS packages at build time (Trivy OS-level CVEs)
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
+
 # Non-root user (uid/gid 1000 matches the typical host user that owns the
 # bind-mounted ./server/data volume, so runtime rule persistence stays writable)
 RUN groupadd --gid 1000 appuser \

@@ -174,7 +174,7 @@ class TestSecurityWorkflow:
             for step in self.jobs["trivy"]["steps"]
             if "image-ref" in step.get("with", {})
         ]
-        assert "smart-home-emqx:6.3.1" in image_refs, "broker image must be scanned"
+        assert "smart-home-emqx:6.2.4" in image_refs, "broker image must be scanned"
         assert "smart-home-web-server:latest" in image_refs, "web server image must be scanned"
 
     def test_codeql_matrix_and_scoped_permissions(self):
