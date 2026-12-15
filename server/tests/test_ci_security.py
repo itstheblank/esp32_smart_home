@@ -202,6 +202,51 @@ class TestSecurityWorkflow:
 
 
 # ---------------------------------------------------------------------------
+# Root Dockerfile — Trivy DS-0002 / DS-0031 regressions
+# ---------------------------------------------------------------------------
+
+ROOT_DOCKERFILE = REPO_ROOT / "Dockerfile"
+
+
+def _dockerfile_directives(text):
+    """Return effective (non-comment, non-empty) directive lines."""
+    return [
+        line.strip()
+        for line in text.splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+
+
+class TestRootDockerfileHardening:
+    """Trivy findings DS-0002 / DS-0031 stay fixed in the root Dockerfile."""
+
+    def test_dockerfile_exists(self):
+        assert ROOT_DOCKERFILE.is_file()
+
+    def test_declares_non_root_user(self):
+        directives = _dockerfile_directives(
+            ROOT_DOCKERFILE.read_text(encoding="utf-8")
+        )
+        user_lines = [
+            line for line in directives if line.upper().startswith("USER ")
+        ]
+        assert user_lines, "root Dockerfile must declare a USER directive"
+        assert "USER emqx" in user_lines, (
+            "root Dockerfile must run as the non-root 'emqx' user"
+        )
+
+    def test_no_env_or_arg_auth_enabled_directive(self):
+        for line in _dockerfile_directives(
+            ROOT_DOCKERFILE.read_text(encoding="utf-8")
+        ):
+            upper = line.upper()
+            assert not (
+                (upper.startswith("ENV ") or upper.startswith("ARG "))
+                and "EMQX_AUTH_ENABLED" in upper
+            ), f"auth policy belongs in docker-compose.yml/entrypoint.sh, not: {line!r}"
+
+
+# ---------------------------------------------------------------------------
 # dependabot.yml — dependency update automation
 # ---------------------------------------------------------------------------
 
