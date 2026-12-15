@@ -1,0 +1,35 @@
+# Phase 5I (Task I1): automated dependency updates. Each ecosystem gets a
+# weekly pull request when new versions are available — combined with the
+# pip-audit / pnpm audit / trivy jobs in .github/workflows/security.yml this
+# keeps known-vulnerable dependencies from accumulating silently.
+version: 2
+updates:
+  # Python server dependencies (server/requirements.txt + requirements-dev.txt)
+  - package-ecosystem: "pip"
+    directory: "/server"
+    schedule:
+      interval: "weekly"
+
+  # Mobile pnpm workspace (mobile/package.json + packages/*)
+  - package-ecosystem: "npm"
+    directory: "/mobile"
+    schedule:
+      interval: "weekly"
+
+  # Broker image (root Dockerfile: emqx/emqx-enterprise base)
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+
+  # Web server image (server/Dockerfile: python base)
+  - package-ecosystem: "docker"
+    directory: "/server"
+    schedule:
+      interval: "weekly"
+
+  # GitHub Actions versions across all workflow files
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"

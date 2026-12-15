@@ -31,7 +31,7 @@ function utf8ByteLength(value: string): number {
 }
 
 const PlainObjectSchema = z
-  .record(z.unknown())
+  .record(z.string(), z.unknown())
   .refine(
     (val) => val !== null && typeof val === "object" && !Array.isArray(val),
     "data must be a plain JSON object",
@@ -236,7 +236,7 @@ export const MqttCommandV2Schema = z
       !(LIGHT_COMMANDS as readonly string[]).includes(val.action)
     ) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["action"],
         message: `Hành động LIGHT không hợp lệ: ${val.action}`,
       });
@@ -246,7 +246,7 @@ export const MqttCommandV2Schema = z
       !(DOOR_COMMANDS as readonly string[]).includes(val.action)
     ) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["action"],
         message: `Hành động DOOR không hợp lệ: ${val.action}`,
       });

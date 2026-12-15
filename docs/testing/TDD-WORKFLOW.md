@@ -45,7 +45,7 @@ Phase 4: Cross-Layer Verification
 |---|---|---|---|
 | **Mobile (`mobile/`)** | Vitest (Turborepo + `pnpm`) | `cd mobile && pnpm test` *(hoặc `pnpm --config.verify-deps-before-run=false test`)* · `pnpm validate:contract` · `pnpm lint` | Chạy thuần trên Node.js; hỗ trợ `--sequence.shuffle` |
 | **Firmware (`src/`, `test/`)** | PlatformIO Unity (`env:native`) | `pio test -e native` & `pio run` | Test logic thuần không `#include <Arduino.h>` trên host |
-| **Server (`server/`)** | Python `unittest` / `pytest` | `python -m unittest discover -s server/tests -v` | Test `RuleEngine`, `LogStore`, `MqttService`, `ApiController` |
+| **Server (`server/`)** | `pytest` | `pytest server/tests -q` | Test `RuleEngine`, `LogStore`, `MqttService`, `ApiController` |
 | **E2E Wire (`scripts/`)** | `fake_esp32.py` + `golden_runner.py` | `python scripts/golden_runner.py` | Xác thực luồng MQTT v2.0.0 qua broker thật |
 
 ---

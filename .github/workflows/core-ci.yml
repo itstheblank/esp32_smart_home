@@ -71,9 +71,9 @@ jobs:
 
   # ─── 2. Firmware: PlatformIO Native Tests + Target Compile Check ──────────
   firmware:
-    name: Firmware (pio test native / build wt32-eth01)
+    name: Firmware (pio test native / build wt32-eth01 + secure + ota)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
 
     steps:
       - name: Checkout Code
@@ -100,8 +100,12 @@ jobs:
       - name: Run Native Unit Tests
         run: pio test -e native
 
-      - name: Compile Check for wt32-eth01 Target
-        run: pio run -e wt32-eth01
+      - name: Compile Check for wt32-eth01 Targets (legacy + secure TLS + ota)
+        # Phase 5I (Task I1): CI must keep every shipped firmware env
+        # compiling — the secure env (MQTTS via WiFiClientSecure, Phase 5H)
+        # and the opt-in OTA env are part of the release surface, not
+        # bench-only extras.
+        run: pio run -e wt32-eth01 -e wt32-eth01-secure -e wt32-eth01-ota
 
   # ─── 3. Docker Compose Smoke Validation ────────────────────────────────────
   docker:

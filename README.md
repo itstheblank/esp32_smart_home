@@ -7,12 +7,16 @@ Hệ thống IoT điều khiển và giám sát thiết bị trong nhà qua mạ
 ## Kiến trúc
 
 ```text
- PIR / RFID / Đèn / Servo                  Web dashboard + Rules engine (server/, :5000)
-          │                                        ▲
-     ESP32 WT32-ETH01 ── MQTT TCP 1883 ──► EMQX broker ◄── MQTT WebSocket 8083 ── App mobile (mobile/)
-                         smarthome/cmd  ◄── lệnh JSON (app, dashboard, rule)
-                         smarthome/logs ──► log JSON (trạng thái + sự kiện)
+ PIR / RFID / Đèn / Servo                     Web dashboard + Rules engine (server/, HTTPS :8443)
+          │                                            ▲
+     ESP32 WT32-ETH01 ── MQTTS 8883 ──► EMQX broker ◄── MQTT over WSS 8084 ── App mobile (mobile/)
+                          smarthome/cmd  ◄── lệnh JSON (app, dashboard, rule)
+                          smarthome/logs ──► log JSON (trạng thái + sự kiện)
 ```
+
+Sơ đồ thể hiện hardened defaults (Phase 5, TLS everywhere); profile legacy
+(1883/8083/5000, anonymous) chỉ bật khi khai báo tường minh
+(`EMQX_SECURITY_PROFILE=legacy`), xem [docs/security/](docs/security/).
 
 | Topic | Chiều | Payload |
 |---|---|---|
@@ -29,26 +33,56 @@ QoS 0, retain `false` cho cả hai. Last Will: log `SYSTEM`/`OFFLINE` trên `sma
 | `server/` | Web dashboard + rules engine (Python, Paho MQTT), xem [server/README.md](server/README.md) |
 | `mobile/` | **Toàn bộ phần app mobile** (pnpm workspace riêng, tách khỏi phần cứng): `mobile_app/` (app React Native/Expo: dashboard, điều khiển đèn/cửa, radar chuyển động, RFID, nhật ký, cài đặt broker), `packages/` (`contracts`, `validators`, `design-tokens`, config ESLint/TS), `docs/` (hướng dẫn Member 4, TDD, CSV tracker) |
 | `scripts/` | Công cụ Python theo MQTT contract v2.0.0: `mqtt_wire.py` (codec MQTT 3.1.1 dùng chung), `fake_esp32.py`, `golden_runner.py`, `periodic_toggle.py`, `discover_devices.py`, cùng bộ test `scripts/tests/` |
-| `docs/` | [contracts](docs/contracts/) (MQTT, chân pin, rule), [kiến trúc firmware](docs/architecture.md), [quy trình phát triển](docs/development.md), [báo cáo tiến độ](docs/reports/progress-report/) |
+| `docs/` | [contracts](docs/contracts/) (MQTT, chân pin, rule), [kiến trúc firmware](docs/architecture.md), [quy trình phát triển](docs/development.md), [bảo mật](docs/security/) (threat model, runbook, checklist, OTA, RFID), [báo cáo tiến độ](docs/reports/progress-report/) |
+
+## Bảo mật (Phase 5)
+
+Từ Phase 5, toàn bộ stack chạy **hardened-by-default**: mọi đường truyền đi qua
+TLS (MQTTS `8883` / WSS `8084` / HTTPS `8443`), broker EMQX bật xác thực + ACL
+theo role (không còn kết nối nặc danh), API yêu cầu `Authorization: Bearer`,
+có rate limit + audit log. Môi trường legacy (1883/8083/5000, anonymous) chỉ
+còn là escape hatch khai báo tường minh cho lớp học.
+
+Tài liệu bảo mật: [threat-model.md](docs/security/threat-model.md) (ranh giới
+tin cậy, T1–T7, E1–E14, rủi ro dư) · [runbook.md](docs/security/runbook.md)
+(rotate cert/credential, xem audit log) · [checklist.md](docs/security/checklist.md)
+(gate trước khi release/demo).
+
+### Quickstart chế độ bảo mật
+
+```bash
+cp .env.example .env     # điền mật khẩu (sinh bằng: openssl rand -hex 32)
+./scripts/gen-certs.sh   # sinh PKI nội bộ TRƯỚC lần docker compose up đầu tiên
+docker compose up -d
+```
+
+- Web dashboard: **`https://localhost:8443`** (TLS với CA nội bộ; đăng nhập bằng
+  `SERVER_AUTH_TOKEN`).
+- EMQX: MQTTS `8883`, WSS `8084` (app mobile dùng cổng này), dashboard
+  `http://localhost:18083` (chỉ loopback, `admin` / `public` — đổi ngay sau
+  lần đăng nhập đầu).
+- Chi tiết đầy đủ: [docs/development.md §6](docs/development.md) và
+  [server/README.md](server/README.md).
 
 ## Chạy hệ thống
 
 ### 1. Broker + web dashboard
 
-```bash
-docker compose up -d
-```
-
-- EMQX: MQTT TCP `1883`, WebSocket `8083` (cho app), dashboard `http://localhost:18083` (`admin` / `public`).
-- Web dashboard: `http://localhost:5000`, rules engine: `http://localhost:5000/rules`. Rule được lưu ở `server/data/rules.json`.
-- Chạy server không dùng Docker: `python3 server/main.py --broker <IP broker> --port 1883 --web-port 5000`.
+Cách trên chính là chế độ bảo mật mặc định (quickstart ở mục **Bảo mật**).
+- Rules engine: `https://localhost:8443/rules`. Rule được lưu ở `server/data/rules.json`.
+- Chạy server không dùng Docker: cần đủ biến môi trường TLS
+  (`WEB_TLS_CERT`, `WEB_TLS_KEY`, `MQTT_TLS_CA`, `MQTT_USERNAME`/`MQTT_PASSWORD`,
+  `SERVER_AUTH_TOKEN`) rồi `python3 server/main.py --broker <IP broker> --port 8883 --web-port 5000`.
+- Chạy không TLS cần khai báo bộ legacy đầy đủ trong `.env` — xem
+  [docs/security/runbook.md §4](docs/security/runbook.md#4-classroom-legacy-escape-hatch).
 
 ### 2. Firmware ESP32
 
 1. Cài **VSCode** + extension **PlatformIO IDE**, mở thư mục repo.
 2. Sửa `src/config.cpp`: `WIFI_SSID`, `WIFI_PASSWORD`, `MQTT_BROKER` (IP laptop chạy broker). Không commit mật khẩu thật.
-3. Cắm board qua USB–TTL, bấm **Upload** (env `wt32-eth01`), mở **Serial Monitor** ở `115200`.
-4. Khi kết nối thành công, ESP32 publish `SYSTEM`/`ONLINE` rồi trạng thái ban đầu của đèn, cửa, PIR lên `smarthome/logs`.
+3. **Chế độ bảo mật (mặc định):** env `wt32-eth01-secure` — MQTT qua TLS `8883`, cần `LOCAL_MQTT_USERNAME`/`LOCAL_MQTT_PASSWORD` (role `esp32`) và CA nội bộ đặt trong `src/config.local.h` (git-ignored; xem `certs/README.md` do `scripts/gen-certs.sh` sinh ra). Thiếu credential là firmware từ chối kết nối (fail-closed).
+4. Cắm board qua USB–TTL, bấm **Upload** (env `wt32-eth01-secure`, hoặc `wt32-eth01` cho lab plaintext), mở **Serial Monitor** ở `115200`.
+5. Khi kết nối thành công, ESP32 publish `SYSTEM`/`ONLINE` rồi trạng thái ban đầu của đèn, cửa, PIR lên `smarthome/logs`.
 
 ### 3. App mobile
 
@@ -58,7 +92,7 @@ pnpm install          # pnpm workspace của phần mobile
 pnpm dev:mobile       # = expo start trong mobile/mobile_app/
 ```
 
-Trong app, vào **Cài đặt** để nhập IP broker (mặc định `192.168.137.1`, cổng `8083`, path `/mqtt`). Điện thoại, laptop và ESP32 phải cùng mạng LAN.
+Trong app, vào **Cài đặt** để nhập IP broker — mặc định chế độ bảo mật: `wss://`, cổng `8084`, kèm username/password role `mobile` và token server (`SERVER_AUTH_TOKEN`) lưu trong SecureStore. Điện thoại, laptop và ESP32 phải cùng mạng LAN; với CA nội bộ, cài `certs/ca.crt` vào trust store của máy hoặc dùng cert công khai (xem [threat-model R4](docs/security/threat-model.md)).
 
 ### 4. Kiểm thử
 
@@ -105,7 +139,7 @@ Sơ đồ chân đầy đủ: [pin-contract.md](docs/contracts/pin-contract.md).
 - [ ] Bảng rule trong firmware (`src/automation/`) đang trống; rule chạy trên server nên cần server hoạt động.
 - [x] Màn nhật ký của app ghi nhận đầy đủ sự kiện đèn, cửa, chuyển động PIR, RFID (`GRANTED`/`DENIED`), lệnh gửi/rollback/kẹt chốt và kết nối Broker/ESP32 theo key song ngữ VI/EN (`activityLogMapper.ts` + `CommandOrchestrator`).
 - [x] Cập nhật `fake_esp32.py` / `golden_runner.py` sang contract v2.0.0, thêm bộ test `scripts/tests/` và đồng bộ GitHub Actions CI (`mobile-ci.yml`, `mobile-cd.yml`, `repo-ci.yml`).
-- [ ] Đưa test native firmware (`env:native`) quay lại và bổ sung test cho `server/`.
+- [x] Test native firmware (`pio test -e native`) và test `server/` (pytest) đã có và chạy trong CI (`core-ci.yml`).
 - [ ] Hoàn thiện cơ cấu cửa, mô hình nhà, lắp đặt cảm biến; test nguồn/nhiễu 30 phút; sơ đồ đi dây và ảnh cuối.
 - [ ] Checklist nghiệm thu end-to-end, kịch bản demo, đo độ trễ (mục tiêu < 500 ms).
 - [ ] Mở rộng (sau khi phần cốt lõi đạt): lệnh giọng nói, lưu lịch sử sự kiện vào database.

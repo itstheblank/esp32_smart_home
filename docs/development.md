@@ -50,7 +50,7 @@ Thường chỉ cần board ở bước 1 và 5. JTAG/ESP-Prog là lựa chọn 
 
 ## 5. CI và board dự phòng
 
-- GitHub Actions: mỗi push chạy `pio run` (build firmware) + `pio test -e native` — không ai phá build mà không biết, không cần board.
+- GitHub Actions: mỗi push chạy `pio run` (build firmware) + `pio test -e native` — không ai phá build mà không biết, không cần board. Từ Phase 5I, CI build cả ba env firmware (`wt32-eth01`, `wt32-eth01-secure`, `wt32-eth01-ota`) và có workflow [security.yml](../.github/workflows/security.yml) riêng: gitleaks (quét secret trên toàn lịch sử), pip-audit + `pnpm audit` (dependency), trivy (fs + 2 image compose) và CodeQL hằng tuần; Dependabot tự mở PR nâng cấp dependency (`.github/dependabot.yml`).
 - DevKit ESP32 rẻ (~5$) làm board dự phòng: firmware nguyên, chỉ khác số chân trong config; không ai phải chờ wt32-eth01 luân chuyển. Lưu ý wt32-eth01 không có USB, cần adapter USB-TTL; DevKit cắm thẳng.
 
 ## 6. Chạy docker compose an toàn (Phase 5B)
