@@ -137,6 +137,16 @@ class TestSecurityWorkflow:
                 return
         raise AssertionError("trivy job must contain an fs scan with vuln,misconfig")
 
+    def test_trivy_action_ref_is_v_prefixed(self):
+        """trivy-action refs must use a v-prefixed tag (tags are `vX.Y.Z`)."""
+        for step in self.jobs["trivy"]["steps"]:
+            uses = step.get("uses", "")
+            if uses.startswith("aquasecurity/trivy-action@"):
+                ref = uses.split("@", 1)[1]
+                assert ref.startswith("v"), (
+                    f"trivy-action ref {ref!r} must have a v prefix"
+                )
+
     def test_trivy_scans_both_compose_images(self):
         text = _steps_text(self.doc, "trivy")
         assert "docker compose build" in text, "images must be built before scanning"
