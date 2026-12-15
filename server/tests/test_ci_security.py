@@ -147,6 +147,25 @@ class TestSecurityWorkflow:
                     f"trivy-action ref {ref!r} must have a v prefix"
                 )
 
+    def test_trivy_action_release_resolves_on_github(self):
+        """trivy-action v0.28.0-v0.30.0 are uninstallable: their composite
+        steps pin `aquasecurity/setup-trivy@v0.2.1`/`@v0.2.2`, tags deleted
+        upstream, so the job dies at 'Set up job' before any scan runs.
+        v0.31.0+ pin setup-trivy by commit SHA and resolve."""
+        known_good = {
+            "v0.31.0", "v0.32.0", "v0.33.0", "v0.33.1",
+            "v0.34.0", "v0.35.0", "v0.36.0",
+        }
+        for step in self.jobs["trivy"]["steps"]:
+            uses = step.get("uses", "")
+            if uses.startswith("aquasecurity/trivy-action@"):
+                ref = uses.split("@", 1)[1]
+                assert ref in known_good, (
+                    f"trivy-action {ref!r} must be a release whose nested "
+                    f"aquasecurity/setup-trivy dependency resolves; use one "
+                    f"of {sorted(known_good)}"
+                )
+
     def test_trivy_scans_both_compose_images(self):
         text = _steps_text(self.doc, "trivy")
         assert "docker compose build" in text, "images must be built before scanning"
