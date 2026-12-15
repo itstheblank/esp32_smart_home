@@ -133,6 +133,14 @@ class Config:
     WEB_HOST = os.getenv("WEB_HOST", "0.0.0.0")
     WEB_PORT = int(os.getenv("WEB_PORT", "5000"))
 
+    # Phase E (Task E2): native HTTPS. When both paths are set the web server
+    # wraps its listening socket in TLS (TLSv1.2 minimum, stdlib ssl only —
+    # no new dependency); empty defaults keep the plain-HTTP behaviour.
+    # main.validate_web_tls fails fast when only one of the pair is set or a
+    # file is missing/unreadable.
+    WEB_TLS_CERT = os.getenv("WEB_TLS_CERT", "")
+    WEB_TLS_KEY = os.getenv("WEB_TLS_KEY", "")
+
     # MQTT Topics
     TOPIC_CMD = "smarthome/cmd"
     TOPIC_LOGS = "smarthome/logs"

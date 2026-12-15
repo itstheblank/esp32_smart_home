@@ -205,6 +205,170 @@ class TestHardenedRejectsWildcardCorsAnywhere:
         assert capsys.readouterr().err == ""
 
 
+class TestHardenedMqttTlsGuard:
+    """Phase E1 — Task E1: once the web server authenticates to the broker
+    (MQTT_USERNAME/MQTT_PASSWORD), the hardened profile must refuse to start
+    without MQTT_TLS_CA (credentials would cross the wire in plaintext), and
+    must never start with MQTT_TLS_INSECURE=true (verification disabled)."""
+
+    # -- insecure TLS is legacy-only -------------------------------------------
+
+    @pytest.mark.parametrize("raw", [True, "1", "yes"])
+    def test_hardened_with_insecure_tls_exits_non_zero_with_message(self, capsys, raw):
+        with pytest.raises(SystemExit) as excinfo:
+            validate_startup_security(
+                "hardened", "token", "",
+                mqtt_tls_insecure=raw,
+            )
+        assert excinfo.value.code != 0
+        stderr = capsys.readouterr().err
+        assert "MQTT_TLS_INSECURE" in stderr
+        assert "SERVER_SECURITY_PROFILE" in stderr
+
+    def test_hardened_with_insecure_off_passes(self, capsys):
+        validate_startup_security(
+            "hardened", "token", "", mqtt_tls_insecure=False
+        )
+        assert "MQTT_TLS_INSECURE" not in capsys.readouterr().err
+
+    def test_hardened_insecure_flag_defaults_off_for_existing_callers(self, capsys):
+        validate_startup_security("hardened", "token")
+        assert "MQTT_TLS_INSECURE" not in capsys.readouterr().err
+
+    # -- credentials require a CA ----------------------------------------------
+
+    def test_hardened_username_without_ca_exits_non_zero_with_message(self, capsys):
+        with pytest.raises(SystemExit) as excinfo:
+            validate_startup_security(
+                "hardened", "token", "", mqtt_username="server"
+            )
+        assert excinfo.value.code != 0
+        stderr = capsys.readouterr().err
+        assert "MQTT_TLS_CA" in stderr
+        assert "MQTT_USERNAME" in stderr
+
+    def test_hardened_password_without_ca_exits_non_zero_with_message(self, capsys):
+        with pytest.raises(SystemExit) as excinfo:
+            validate_startup_security(
+                "hardened", "token", "", mqtt_password="pw"
+            )
+        assert excinfo.value.code != 0
+        stderr = capsys.readouterr().err
+        assert "MQTT_TLS_CA" in stderr
+
+    def test_hardened_credentials_with_ca_pass(self, tmp_path, capsys):
+        ca = tmp_path / "ca.crt"
+        ca.write_text("CERT", encoding="utf-8")
+        validate_startup_security(
+            "hardened", "token", "",
+            mqtt_username="server", mqtt_password="pw", mqtt_tls_ca=str(ca),
+        )
+        assert "MQTT_TLS_CA" not in capsys.readouterr().err
+
+    def test_hardened_anonymous_without_ca_still_passes(self, capsys):
+        # No credentials configured -> nothing is leaked over plaintext.
+        validate_startup_security("hardened", "token", "")
+        assert capsys.readouterr().err == ""
+
+    def test_hardened_whitespace_only_credentials_count_as_absent(self, capsys):
+        validate_startup_security(
+            "hardened", "token", "", mqtt_username="  ", mqtt_password=""
+        )
+        assert capsys.readouterr().err == ""
+
+    def test_legacy_keeps_plaintext_credential_escape_hatch(self, capsys):
+        validate_startup_security(
+            "legacy", "", "", mqtt_username="server", mqtt_password="pw"
+        )
+        assert capsys.readouterr().err == ""
+
+    def test_legacy_keeps_insecure_tls_escape_hatch(self, capsys):
+        validate_startup_security("legacy", "", "", mqtt_tls_insecure=True)
+        assert capsys.readouterr().err == ""
+
+
+class TestMqttTlsCaPathValidation:
+    """Phase E review L1: a non-empty MQTT_TLS_CA must point at an existing,
+    readable file. validate_startup_security fails fast with a clear stderr
+    message (SystemExit 1) instead of letting paho raise a raw
+    FileNotFoundError/IsADirectoryError traceback at MqttService setup."""
+
+    def test_missing_ca_file_exits_non_zero_with_message(self, tmp_path, capsys):
+        missing = tmp_path / "nope.crt"
+        with pytest.raises(SystemExit) as excinfo:
+            validate_startup_security(
+                "hardened", "token", "",
+                mqtt_username="server", mqtt_tls_ca=str(missing),
+            )
+        assert excinfo.value.code != 0
+        stderr = capsys.readouterr().err
+        assert "MQTT_TLS_CA" in stderr
+        assert str(missing) in stderr
+        assert "SERVER_SECURITY_PROFILE" in stderr or "gen-certs.sh" in stderr
+
+    def test_directory_as_ca_file_exits_non_zero(self, tmp_path, capsys):
+        # IsADirectoryError guard: a Docker bind-mount directory placeholder
+        # must produce the clean message, not a traceback.
+        with pytest.raises(SystemExit) as excinfo:
+            validate_startup_security(
+                "hardened", "token", "", mqtt_tls_ca=str(tmp_path)
+            )
+        assert excinfo.value.code != 0
+        assert "MQTT_TLS_CA" in capsys.readouterr().err
+
+    def test_existing_readable_ca_file_passes(self, tmp_path, capsys):
+        ca = tmp_path / "ca.crt"
+        ca.write_text("CERT", encoding="utf-8")
+        validate_startup_security(
+            "hardened", "token", "",
+            mqtt_username="server", mqtt_tls_ca=str(ca),
+        )
+        assert "MQTT_TLS_CA" not in capsys.readouterr().err
+
+    def test_whitespace_only_ca_counts_as_unset(self, tmp_path, capsys):
+        validate_startup_security("hardened", "token", "", mqtt_tls_ca="   ")
+        assert capsys.readouterr().err == ""
+
+    def test_legacy_profile_also_rejects_broken_ca_path(self, tmp_path, capsys):
+        # A typo'd CA path breaks the broker link in EVERY profile (paho
+        # tracebacks); the legacy hatch only excuses *unset* TLS, not a
+        # broken configuration.
+        with pytest.raises(SystemExit) as excinfo:
+            validate_startup_security(
+                "legacy", "", "", mqtt_tls_ca=str(tmp_path / "gone.crt")
+            )
+        assert excinfo.value.code != 0
+        assert "MQTT_TLS_CA" in capsys.readouterr().err
+
+    def test_legacy_with_unset_ca_still_passes(self, capsys):
+        validate_startup_security("legacy", "", "", mqtt_tls_ca="")
+        assert capsys.readouterr().err == ""
+
+    def test_main_py_refuses_broken_mqtt_tls_ca_path_without_traceback(self, tmp_path):
+        """The real entrypoint must exit non-zero with a clear SECURITY
+        message — never a raw FileNotFoundError traceback from paho."""
+        env = dict(os.environ)
+        env["SERVER_SECURITY_PROFILE"] = "legacy"
+        env["MQTT_TLS_CA"] = str(tmp_path / "does-not-exist.crt")
+        env["EVENT_DB_FILE"] = str(tmp_path / "events.db")
+        env["WEB_PORT"] = "0"
+        proc = subprocess.run(
+            [sys.executable, "main.py"],
+            cwd=str(SERVER_DIR),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert proc.returncode != 0
+        assert "MQTT_TLS_CA" in proc.stderr
+        assert str(tmp_path / "does-not-exist.crt") in proc.stderr
+        assert "Traceback" not in proc.stderr, (
+            "a broken MQTT_TLS_CA must fail fast with a clean message, "
+            "not a paho FileNotFoundError traceback"
+        )
+
+
 class TestEntrypointFailFast:
     def test_main_py_refuses_hardened_start_without_token(self, tmp_path):
         """The real entrypoint must exit non-zero before binding any port."""

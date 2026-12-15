@@ -1,16 +1,19 @@
 """Unit tests for server/services/mqtt_service.py (MqttService).
 
 No live broker is required: only the in-process message handler
-(`_on_message`) and the disconnected command path are exercised.
+(`_on_message`) and the disconnected command path are exercised, plus the
+TLS wiring (Phase E1) against a mocked paho client.
 """
 
 import json
+import ssl
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
 from services.log_store import LogStore
+from services import mqtt_service as mqtt_service_module
 from services.mqtt_service import MqttService
 
 
@@ -145,3 +148,58 @@ class TestLifecycle:
         assert service.connected is False
         assert service.broker_host == "127.0.0.1"
         assert service.broker_port == 1883
+
+
+class TestTlsWiring:
+    """Phase E1: when a CA is configured the client MUST verify the broker
+    (cert_reqs=CERT_REQUIRED) and the insecure flag must be explicit — never
+    left implicitly enabled by a truthy/falsy surprise."""
+
+    @pytest.fixture
+    def patched_client(self, monkeypatch):
+        client = MagicMock()
+        monkeypatch.setattr(mqtt_service_module.mqtt, "Client", MagicMock(return_value=client))
+        return client
+
+    def test_no_ca_leaves_client_in_plaintext_mode(self, patched_client):
+        MqttService(log_store=LogStore(), tls_ca_certs="")
+        patched_client.tls_set.assert_not_called()
+        patched_client.tls_insecure_set.assert_not_called()
+
+    def test_tls_ca_enforces_cert_required(self, patched_client):
+        MqttService(log_store=LogStore(), tls_ca_certs="/etc/ssl/ca.pem")
+        patched_client.tls_set.assert_called_once_with(
+            ca_certs="/etc/ssl/ca.pem", cert_reqs=ssl.CERT_REQUIRED
+        )
+
+    def test_tls_insecure_defaults_to_explicit_false(self, patched_client):
+        MqttService(log_store=LogStore(), tls_ca_certs="/etc/ssl/ca.pem")
+        patched_client.tls_insecure_set.assert_called_once_with(False)
+
+    @pytest.mark.parametrize("raw", [False, "", None, 0])
+    def test_falsy_insecure_values_become_explicit_false(self, patched_client, raw):
+        MqttService(
+            log_store=LogStore(), tls_ca_certs="/etc/ssl/ca.pem", tls_insecure=raw
+        )
+        patched_client.tls_insecure_set.assert_called_once_with(False)
+
+    @pytest.mark.parametrize("raw", [True, 1, "yes"])
+    def test_truthy_insecure_values_become_explicit_true(self, patched_client, raw):
+        MqttService(
+            log_store=LogStore(), tls_ca_certs="/etc/ssl/ca.pem", tls_insecure=raw
+        )
+        patched_client.tls_insecure_set.assert_called_once_with(True)
+
+    def test_credentials_plus_tls_wiring_combination(self, patched_client):
+        MqttService(
+            log_store=LogStore(),
+            username="server",
+            password="pw",
+            tls_ca_certs="/etc/ssl/ca.pem",
+            tls_insecure=False,
+        )
+        patched_client.username_pw_set.assert_called_once_with("server", "pw")
+        patched_client.tls_set.assert_called_once_with(
+            ca_certs="/etc/ssl/ca.pem", cert_reqs=ssl.CERT_REQUIRED
+        )
+        patched_client.tls_insecure_set.assert_called_once_with(False)

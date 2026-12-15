@@ -1,4 +1,5 @@
 import json
+import ssl
 import time
 from datetime import datetime
 from typing import Optional, Dict, Any
@@ -53,9 +54,16 @@ class MqttService:
 
         self.tls_ca_certs = tls_ca_certs or ""
         if self.tls_ca_certs:
-            self.client.tls_set(ca_certs=self.tls_ca_certs)
-            if tls_insecure:
-                self.client.tls_insecure_set(True)
+            # Phase E1: a configured CA must always be enforced (fail closed),
+            # never downgraded to CERT_NONE by an insecure default.
+            self.client.tls_set(
+                ca_certs=self.tls_ca_certs, cert_reqs=ssl.CERT_REQUIRED
+            )
+            # Explicit is better than implicit: the insecure flag is always
+            # forwarded as a bool so the effective posture is never left to
+            # the paho default (main.validate_startup_security gates it to
+            # the legacy profile).
+            self.client.tls_insecure_set(bool(tls_insecure))
 
         self.client.on_connect = self._on_connect
         self.client.on_disconnect = self._on_disconnect

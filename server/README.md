@@ -47,7 +47,7 @@ python3 server/main.py --broker 192.168.2.6 --port 1883 --web-port 5000
 Open your browser at:
 **`http://localhost:5000`** (Dashboard) or **`http://localhost:5000/rules`** (Rules Engine)
 
-## Deployment & Security (docker compose, Phase 5B)
+## Deployment & Security (docker compose, Phase 5B + Phase E)
 
 The broker ships **secure by default**: `EMQX_AUTH_ENABLED=true` with the
 `hardened` ACL profile. Every client (ESP32, server, mobile) must
@@ -66,22 +66,39 @@ docker compose up -d
 - `MQTT_PASSWORD` must match `EMQX_SERVER_PASSWORD` (the server connects as
   the scoped, non-superuser `server` broker role; leave it empty to inherit
   `EMQX_SERVER_PASSWORD` automatically).
-- The server connects over plaintext `MQTT_PORT=1883` with credentials in
-  this phase; `MQTT_TLS_CA` stays opt-in until TLS is enabled end-to-end
-  (Phase E): a CA file combined with port 1883 would break the connection.
+- Phase E default posture: the broker serves **MQTTS on 8883** and **WSS on
+  8084**; the web server connects via `mqtts://broker:8883` and verifies the
+  broker certificate against the mounted CA (`MQTT_TLS_CA=/run/certs/ca.crt`,
+  required whenever MQTT credentials are configured under the hardened
+  profile). The dashboard listener itself speaks TLS (`WEB_TLS_CERT` /
+  `WEB_TLS_KEY`), so browsers reach it on **https://localhost:8443**
+  (override the published port with `WEB_PUBLISH_PORT`).
+- Under the default `hardened` profile a non-empty `SERVER_AUTH_TOKEN` is
+  mandatory: the API endpoints answer `Authorization: Bearer <token>`.
 
 ### Classroom / demo legacy mode (escape hatch)
 
-To reproduce the pre-hardening anonymous behaviour for a local demo, set
-**explicitly** in `.env` (never the default):
+To reproduce the pre-hardening anonymous, plaintext behaviour for a local
+demo, set the **complete, consistent set** explicitly in `.env` (never the
+default — flipping a subset leaves a half-broken stack, e.g. TLS still on
+against a plaintext listener or a hardened server refusing to boot):
 
 ```bash
 EMQX_SECURITY_PROFILE=legacy
 EMQX_AUTH_ENABLED=false
 EMQX_TLS_ENABLED=false
+SERVER_SECURITY_PROFILE=legacy
+MQTT_PORT=1883
+MQTT_TLS_CA=
+WEB_TLS_CERT=
+WEB_TLS_KEY=
+WEB_PUBLISH_PORT=5000
+CORS_ALLOWED_ORIGINS=*
 ```
 
-This renders the legacy allow-all ACL and disables broker authentication.
+This renders the legacy allow-all ACL, disables broker authentication and
+the TLS listeners, connects the server over plaintext MQTT 1883 and serves
+the dashboard over plain HTTP on port 5000.
 Do not use it on any network you do not fully control.
 
 ## Rules Engine

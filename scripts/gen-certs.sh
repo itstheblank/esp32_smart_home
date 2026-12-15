@@ -10,7 +10,8 @@
 #   server.key / server.crt  Python web server (SANs localhost,
 #                            smart-home-server.local, 127.0.0.1, + LAN IP)
 #   broker.key / broker.crt  EMQX broker (SANs broker.smart-home.local,
-#                            127.0.0.1) for MQTTS :8883 / WSS :8084
+#                            broker, smart-home-emqx, localhost, 127.0.0.1,
+#                            + LAN IP) for MQTTS :8883 / WSS :8084
 #   esp32.key / esp32.crt    ESP32 client cert for a later mutual-TLS phase
 #   README.md                which component needs which file
 #
@@ -167,10 +168,20 @@ if [ -n "$LAN_IP" ]; then
     SERVER_SANS="$SERVER_SANS,IP:$LAN_IP"
 fi
 
+# Phase E review C1: docker-compose points the web server at MQTT_BROKER=broker
+# (the compose service name; container_name smart-home-emqx resolves too), so
+# the broker leaf must carry those DNS SANs or paho's hostname verification
+# fails on every mqtts:// connection. localhost covers loopback probes and
+# the optional LAN IP covers direct Wi-Fi access from ESP32/mobile devices.
+BROKER_SANS="DNS:broker.smart-home.local,DNS:broker,DNS:smart-home-emqx,DNS:localhost,IP:127.0.0.1"
+if [ -n "$LAN_IP" ]; then
+    BROKER_SANS="$BROKER_SANS,IP:$LAN_IP"
+fi
+
 # 2. Server certificate (browser/mobile HTTPS against the Python server)
 issue_leaf server "smart-home-server.local" "$SERVER_SANS" "serverAuth"
 # 3. Broker certificate (mqtts :8883 / wss :8084)
-issue_leaf broker "broker.smart-home.local" "DNS:broker.smart-home.local,IP:127.0.0.1" "serverAuth"
+issue_leaf broker "broker.smart-home.local" "$BROKER_SANS" "serverAuth"
 # 4. ESP32 client certificate (optional mutual-TLS follow-up)
 issue_leaf esp32 "esp32.smart-home.local" "DNS:esp32.smart-home.local" "clientAuth"
 

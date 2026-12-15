@@ -25,6 +25,7 @@ import json
 import os
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import threading
@@ -419,6 +420,186 @@ class TestHealthEndpointContract:
             "HEALTHCHECK must not depend on the auth-gated /api/info endpoint"
         )
 
+    def test_dockerfile_healthcheck_probes_https_when_web_tls_cert_set(self):
+        # Phase E2: with WEB_TLS_CERT configured the loopback probe speaks
+        # TLS; the plain-HTTP probe remains the fallback for the unset case.
+        dockerfile = SERVER_DOCKERFILE.read_text(encoding="utf-8")
+        assert "WEB_TLS_CERT" in dockerfile, (
+            "HEALTHCHECK must be conditional on WEB_TLS_CERT"
+        )
+        assert "https://127.0.0.1:5000/api/health" in dockerfile, (
+            "HEALTHCHECK must probe https:// when WEB_TLS_CERT is configured"
+        )
+        assert "create_default_context" in dockerfile, (
+            "the TLS probe must verify the server cert against a CA file"
+        )
+
+    def test_dockerfile_healthcheck_checks_ca_file_existence(self):
+        # Phase E review L2: the probe must honour an optional WEB_TLS_CA and
+        # only pass CA files that actually exist on disk to
+        # ssl.create_default_context (a configured-but-missing CA file must
+        # not crash the probe with FileNotFoundError).
+        dockerfile = SERVER_DOCKERFILE.read_text(encoding="utf-8")
+        assert "WEB_TLS_CA" in dockerfile, (
+            "the probe must check the optional WEB_TLS_CA override"
+        )
+        assert "MQTT_TLS_CA" in dockerfile, (
+            "the probe must keep checking MQTT_TLS_CA"
+        )
+        assert "os.path.isfile" in dockerfile, (
+            "the probe must verify CA file existence before loading it"
+        )
+
+
+@pytest.fixture(scope="module")
+def pem_cert(tmp_path_factory):
+    """A real (throwaway) PEM certificate for the healthcheck probe tests."""
+    if shutil.which("openssl") is None:
+        pytest.skip("openssl CLI not available (skip cleanly instead of erroring)")
+    out = tmp_path_factory.mktemp("healthcheck_pki")
+    subprocess.run(
+        [
+            "openssl", "req", "-x509", "-newkey", "rsa:2048",
+            "-keyout", str(out / "key.pem"), "-out", str(out / "ca.pem"),
+            "-days", "2", "-nodes", "-subj", "/CN=Healthcheck Test CA",
+            "-addext", "basicConstraints=critical,CA:TRUE",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    return out / "ca.pem"
+
+
+class TestDockerfileHealthcheckCaSelection:
+    """Phase E review L2 — functional: extract the HEALTHCHECK python probe
+    from server/Dockerfile and execute it with a stubbed urlopen.
+
+    CA candidate order: WEB_TLS_CA -> MQTT_TLS_CA -> /run/certs/ca.crt. The
+    first *existing* file is passed as cafile; when none exists the probe
+    must fall back to the system trust store (ssl.create_default_context())
+    instead of crashing with FileNotFoundError. With WEB_TLS_CERT unset the
+    plain-HTTP probe runs with context=None.
+    """
+
+    HEALTHCHECK_RE = re.compile(r'CMD python3 -c "(.*)"\s*\|\| exit 1')
+
+    def _exec_probe(self, monkeypatch, run_certs_ca_exists):
+        """Runs the extracted probe code; returns (cafile_calls, probe_calls)."""
+        import ssl as ssl_module
+        import urllib.request as urllib_request_module
+
+        dockerfile = SERVER_DOCKERFILE.read_text(encoding="utf-8")
+        match = self.HEALTHCHECK_RE.search(dockerfile)
+        assert match, "HEALTHCHECK must run a python3 -c probe"
+        code = match.group(1)
+
+        cafile_calls = []
+        probe_calls = []
+        real_create = ssl_module.create_default_context
+
+        def spy_create_default_context(*args, **kwargs):
+            cafile_calls.append(kwargs.get("cafile"))
+            cafile = kwargs.get("cafile")
+            if cafile and not real_isfile(cafile):
+                # Selection-only path (e.g. the faked /run/certs/ca.crt):
+                # record which file was chosen without loading it.
+                return MagicMock()
+            return real_create(*args, **kwargs)
+
+        def fake_urlopen(url, timeout=None, context=None):
+            probe_calls.append((url, context))
+            return MagicMock()
+
+        real_isfile = os.path.isfile
+
+        def fake_isfile(path):
+            if path == "/run/certs/ca.crt":
+                return run_certs_ca_exists
+            return real_isfile(path)
+
+        monkeypatch.setattr(ssl_module, "create_default_context", spy_create_default_context)
+        monkeypatch.setattr(urllib_request_module, "urlopen", fake_urlopen)
+        monkeypatch.setattr(os.path, "isfile", fake_isfile)
+        exec(code, {})
+        return cafile_calls, probe_calls
+
+    def test_plain_http_probe_when_web_tls_cert_unset(self, monkeypatch):
+        for key in ("WEB_TLS_CERT", "WEB_TLS_KEY", "WEB_TLS_CA", "MQTT_TLS_CA"):
+            monkeypatch.delenv(key, raising=False)
+        cafile_calls, probe_calls = self._exec_probe(
+            monkeypatch, run_certs_ca_exists=False
+        )
+        assert probe_calls == [("http://127.0.0.1:5000/api/health", None)]
+        assert cafile_calls == []
+
+    def test_prefers_existing_web_tls_ca(self, monkeypatch, pem_cert):
+        monkeypatch.setenv("WEB_TLS_CERT", "/run/certs/server.crt")
+        monkeypatch.setenv("WEB_TLS_CA", str(pem_cert))
+        monkeypatch.delenv("MQTT_TLS_CA", raising=False)
+        cafile_calls, probe_calls = self._exec_probe(
+            monkeypatch, run_certs_ca_exists=True
+        )
+        assert probe_calls[0][0] == "https://127.0.0.1:5000/api/health"
+        assert cafile_calls == [str(pem_cert)]
+        assert isinstance(probe_calls[0][1], ssl.SSLContext)
+
+    def test_falls_back_to_existing_mqtt_tls_ca(self, monkeypatch, pem_cert):
+        monkeypatch.setenv("WEB_TLS_CERT", "/run/certs/server.crt")
+        monkeypatch.delenv("WEB_TLS_CA", raising=False)
+        monkeypatch.setenv("MQTT_TLS_CA", str(pem_cert))
+        cafile_calls, probe_calls = self._exec_probe(
+            monkeypatch, run_certs_ca_exists=True
+        )
+        assert probe_calls[0][0] == "https://127.0.0.1:5000/api/health"
+        assert cafile_calls == [str(pem_cert)]
+
+    def test_falls_back_to_run_certs_ca(self, monkeypatch, pem_cert):
+        monkeypatch.setenv("WEB_TLS_CERT", "/run/certs/server.crt")
+        monkeypatch.delenv("WEB_TLS_CA", raising=False)
+        monkeypatch.delenv("MQTT_TLS_CA", raising=False)
+        cafile_calls, probe_calls = self._exec_probe(
+            monkeypatch, run_certs_ca_exists=True
+        )
+        assert cafile_calls == ["/run/certs/ca.crt"]
+        assert probe_calls[0][0] == "https://127.0.0.1:5000/api/health"
+
+    def test_missing_ca_files_fall_back_to_system_trust_store(self, monkeypatch):
+        # The old probe called ssl.create_default_context(cafile='/run/certs/ca.crt')
+        # unconditionally: with no CA file on disk that raised FileNotFoundError
+        # and the container was marked unhealthy. It must instead use the
+        # system trust store (cafile=None) and keep probing.
+        monkeypatch.setenv("WEB_TLS_CERT", "/run/certs/server.crt")
+        monkeypatch.delenv("WEB_TLS_CA", raising=False)
+        monkeypatch.delenv("MQTT_TLS_CA", raising=False)
+        cafile_calls, probe_calls = self._exec_probe(
+            monkeypatch, run_certs_ca_exists=False
+        )
+        assert cafile_calls == [None]
+        assert probe_calls[0][0] == "https://127.0.0.1:5000/api/health"
+        assert isinstance(probe_calls[0][1], ssl.SSLContext)
+
+
+class TestPhaseEWebTlsCompose:
+    """Phase E — Task E2: native HTTPS on the web server (compose wiring)."""
+
+    def test_compose_wires_web_tls_cert_key_and_mounts(self):
+        compose = COMPOSE_FILE.read_text(encoding="utf-8")
+        assert "WEB_TLS_CERT=${WEB_TLS_CERT:-/run/certs/server.crt}" in compose
+        assert "WEB_TLS_KEY=${WEB_TLS_KEY:-/run/certs/server.key}" in compose
+        assert "./certs/server.crt:/run/certs/server.crt:ro" in compose
+        assert "./certs/server.key:/run/certs/server.key:ro" in compose
+
+    def test_compose_publishes_https_port_not_plaintext(self):
+        compose = COMPOSE_FILE.read_text(encoding="utf-8")
+        assert '"${WEB_PUBLISH_PORT:-8443}:5000"' in compose, (
+            "the dashboard must be published on the HTTPS port (8443 -> TLS 5000)"
+        )
+        assert '"5000:5000"' not in compose, (
+            "the plaintext-looking 5000:5000 publish must be replaced by 8443:5000"
+        )
+
 
 class TestAuthStatusEndpoint:
     def test_auth_status_enabled(self, auth_api):
@@ -553,13 +734,17 @@ class TestMqttServiceCredentials:
             tls_ca_certs="/etc/ssl/ca.pem",
             tls_insecure=True,
         )
-        patched_client.tls_set.assert_called_once_with(ca_certs="/etc/ssl/ca.pem")
+        patched_client.tls_set.assert_called_once_with(
+            ca_certs="/etc/ssl/ca.pem", cert_reqs=ssl.CERT_REQUIRED
+        )
         patched_client.tls_insecure_set.assert_called_once_with(True)
 
-    def test_tls_insecure_false_skips_insecure_set(self, patched_client):
+    def test_tls_insecure_false_is_explicit(self, patched_client):
+        # Phase E1: the insecure flag is always forwarded explicitly, so the
+        # effective posture never silently depends on the paho default.
         MqttService(log_store=LogStore(), tls_ca_certs="/etc/ssl/ca.pem")
         patched_client.tls_set.assert_called_once()
-        patched_client.tls_insecure_set.assert_not_called()
+        patched_client.tls_insecure_set.assert_called_once_with(False)
 
     def test_password_never_printed_to_stdout(self, patched_client, capsys):
         service = MqttService(
@@ -642,10 +827,14 @@ class TestAclConfStructuralSanity:
         assert "chown emqx:emqx \"$ACTIVE_ACL\"" in script
 
     def test_compose_server_auth_env_still_configurable(self):
-        # Task 4 leftovers that Phase B/C may tighten but must keep configurable.
+        # Task 4 leftovers that Phase B/C may tighten but must keep
+        # configurable. Phase E1 drops the stale ":-*" CORS default: the
+        # hardened profile (compose default) refuses "*" at startup, so the
+        # fallback had to become an empty allowlist.
         compose = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
         assert "SERVER_AUTH_TOKEN=${SERVER_AUTH_TOKEN:-}" in compose
-        assert "CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-*}" in compose
+        assert "CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-}" in compose
+        assert "CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-*}" not in compose
 
 
 # ---------------------------------------------------------------------------
@@ -784,7 +973,14 @@ class TestPhaseACertGeneration:
         assert "Server Authentication" in server_text, "server cert must be serverAuth"
 
         broker_text = self._cert_text(out / "broker.crt")
-        for san in ("DNS:broker.smart-home.local", "IP:127.0.0.1"):
+        for san in (
+            "DNS:broker.smart-home.local",
+            "DNS:broker",
+            "DNS:smart-home-emqx",
+            "DNS:localhost",
+            "IP:127.0.0.1",
+            f"IP:{lan_ip}",
+        ):
             assert san in broker_text, f"broker cert SANs missing {san!r}"
 
         esp32_text = self._cert_text(out / "esp32.crt")
@@ -807,6 +1003,35 @@ class TestPhaseACertGeneration:
             "chown 1000:1000",
         ):
             assert needle in readme, f"README.md distribution notes must mention {needle!r}"
+
+    def test_gen_certs_broker_cert_verifies_for_compose_hostnames(self, tmp_path):
+        # Phase E review C1: docker-compose points the server at
+        # MQTT_BROKER=broker (the compose service name, container_name
+        # smart-home-emqx). paho verifies that hostname against the broker
+        # leaf certificate, so the SAN list must cover the compose DNS names
+        # (and localhost) or every mqtts:// connection fails verification.
+        out = tmp_path / "pki"
+        proc = self._run_gen_certs("--out-dir", str(out))
+        assert proc.returncode == 0, f"gen-certs.sh failed:\n{proc.stdout}\n{proc.stderr}"
+        for hostname in ("broker", "smart-home-emqx", "broker.smart-home.local", "localhost"):
+            verify = subprocess.run(
+                [
+                    "openssl",
+                    "verify",
+                    "-CAfile",
+                    str(out / "ca.crt"),
+                    "-verify_hostname",
+                    hostname,
+                    str(out / "broker.crt"),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            assert verify.returncode == 0, (
+                f"broker.crt must verify for hostname {hostname!r}:\n"
+                f"{verify.stdout}{verify.stderr}"
+            )
 
     def test_gen_certs_defaults_to_repo_certs_dir(self, tmp_path):
         # Hermetic default-path check: copy the script into a fake repo root
@@ -1125,16 +1350,21 @@ class TestPhaseAEmqxTlsListeners:
             "./certs/ca.crt:/opt/emqx/etc/certs/ca.crt:ro",
         ):
             assert mount in compose, f"compose must mount {mount} read-only"
-        # Least privilege: the broker never needs CA/server/esp32 private keys.
-        assert "./certs/ca.key:" not in compose
-        assert "./certs/server.key:" not in compose
-        assert "./certs/esp32.key:" not in compose
+        # Least privilege: the *broker* never needs the server/esp32 private
+        # keys or the CA key (Phase E2 mounts server.key into the web-server
+        # container, which is the one component that owns it).
+        assert "./certs/ca.key:/opt/emqx" not in compose
+        assert "./certs/server.key:/opt/emqx" not in compose
+        assert "./certs/esp32.key:/opt/emqx" not in compose
 
     def test_compose_defines_emqx_tls_enabled(self):
         compose = COMPOSE_FILE.read_text(encoding="utf-8")
-        assert "EMQX_TLS_ENABLED=${EMQX_TLS_ENABLED:-false}" in compose, (
-            "TLS must default to false so the legacy anonymous stack keeps working"
+        # Phase E1: TLS listeners are on by default (mqtts 8883 / wss 8084);
+        # the legacy classroom stack opts out explicitly via .env.
+        assert "EMQX_TLS_ENABLED=${EMQX_TLS_ENABLED:-true}" in compose, (
+            "Phase E1 flips broker TLS on by default (atomic MQTTS contract)"
         )
+        assert "EMQX_TLS_ENABLED=${EMQX_TLS_ENABLED:-false}" not in compose
 
     def test_broker_dockerfile_exposes_tls_ports(self):
         dockerfile = BROKER_DOCKERFILE.read_text(encoding="utf-8")
@@ -1285,16 +1515,41 @@ class TestPhaseBComposeSecureDefaults:
             "the server container must inherit EMQX_SERVER_PASSWORD unless overridden"
         )
 
-    def test_compose_keeps_mqtt_tls_ca_opt_in_until_phase_e(self):
-        # MQTT_TLS_CA must stay opt-in: mqtt_service.tls_set() with a CA while
-        # MQTT_PORT=1883 + EMQX_TLS_ENABLED=false (Phase B defaults) would send
-        # a TLS handshake to a plaintext listener and permanently break the
-        # server's broker connection. Phase E1 flips 8883 + TLS + CA together.
+    def test_compose_enforces_phase_e_atomic_mqtts_contract(self):
+        # Phase E1: MQTTS is enabled as ONE consistent set. Flipping any piece
+        # alone breaks the broker link (TLS handshake to a plaintext listener,
+        # plaintext creds to a TLS listener, hardened startup refusing an
+        # unmounted CA) — so the pinning test asserts the atomic contract.
         compose = COMPOSE_FILE.read_text(encoding="utf-8")
-        assert "MQTT_TLS_CA=${MQTT_TLS_CA:-}" in compose
-        assert "/run/certs/ca.crt" not in compose, (
-            "no CA mount into the server container until Phase E1 enables 8883"
+        assert "EMQX_TLS_ENABLED=${EMQX_TLS_ENABLED:-true}" in compose, (
+            "broker TLS listeners must be on by default"
         )
+        assert "MQTT_PORT=${MQTT_PORT:-8883}" in compose, (
+            "server must default to the mqtts listener port"
+        )
+        assert "MQTT_USERNAME=${MQTT_USERNAME:-server}" in compose, (
+            "the server container must default to the scoped 'server' broker role"
+        )
+        assert "MQTT_PASSWORD=${MQTT_PASSWORD:-${EMQX_SERVER_PASSWORD:-}}" in compose, (
+            "the server container must inherit EMQX_SERVER_PASSWORD unless overridden"
+        )
+        assert "MQTT_TLS_CA=${MQTT_TLS_CA:-/run/certs/ca.crt}" in compose, (
+            "server must default to the mounted CA for mqtts verification"
+        )
+        assert "MQTT_TLS_INSECURE=${MQTT_TLS_INSECURE:-false}" in compose, (
+            "certificate verification must stay on by default"
+        )
+        assert "./certs/ca.crt:/run/certs/ca.crt:ro" in compose, (
+            "the CA must be mounted read-only into the server container"
+        )
+        assert "SERVER_SECURITY_PROFILE=${SERVER_SECURITY_PROFILE:-hardened}" in compose, (
+            "the web-server container must default to the hardened profile"
+        )
+        assert "CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-}" in compose, (
+            "the stale ':-*' CORS default must stay gone (hardened refuses '*')"
+        )
+        # The plaintext 1883 compose default must be gone, not merely shadowed.
+        assert "MQTT_PORT=1883" not in compose
 
     # -- .env.example ---------------------------------------------------------
 
@@ -1341,10 +1596,31 @@ class TestPhaseBComposeSecureDefaults:
 
     # -- documented legacy escape hatch ----------------------------------------
 
-    @pytest.mark.parametrize(
-        "path", ["server/README.md", "docs/development.md"], ids=["server-readme", "dev-docs"]
+    # Phase E review M1: the escape hatch is only safe as ONE consistent
+    # override set (broker TLS/auth off, server legacy, plaintext MQTT port,
+    # TLS CAs and cert pair cleared, HTTP dashboard port, open CORS). Every
+    # doc that documents the hatch must list the complete set — flipping a
+    # subset leaves a half-broken stack (e.g. TLS on against a plaintext
+    # listener).
+    LEGACY_ESCAPE_HATCH_KEYS = (
+        "EMQX_SECURITY_PROFILE=legacy",
+        "EMQX_AUTH_ENABLED=false",
+        "EMQX_TLS_ENABLED=false",
+        "SERVER_SECURITY_PROFILE=legacy",
+        "MQTT_PORT=1883",
+        "MQTT_TLS_CA=",
+        "WEB_TLS_CERT=",
+        "WEB_TLS_KEY=",
+        "WEB_PUBLISH_PORT=5000",
+        "CORS_ALLOWED_ORIGINS=*",
     )
-    def test_docs_document_legacy_escape_hatch(self, path):
+
+    @pytest.mark.parametrize(
+        "path",
+        ["server/README.md", "docs/development.md", ".env.example"],
+        ids=["server-readme", "dev-docs", "env-example"],
+    )
+    def test_docs_document_complete_legacy_escape_hatch(self, path):
         text = (REPO_ROOT / path).read_text(encoding="utf-8")
         assert "EMQX_SECURITY_PROFILE=legacy" in text, (
             f"{path} must document the classroom legacy profile escape hatch"
@@ -1352,6 +1628,33 @@ class TestPhaseBComposeSecureDefaults:
         assert "EMQX_AUTH_ENABLED=false" in text, (
             f"{path} must document disabling EMQX auth for the legacy profile"
         )
+        for key in self.LEGACY_ESCAPE_HATCH_KEYS:
+            assert key in text, f"{path} must document {key} in the legacy escape hatch"
+
+    def test_server_readme_describes_phase_e_tls_defaults(self):
+        # Phase E review M1: the pre-Phase-E note ("plaintext MQTT 1883 until
+        # Phase E") must be gone; the README must describe the new defaults:
+        # EMQX TLS 8883/8084, server MQTTS with the mounted CA, dashboard
+        # served over HTTPS on the published 8443 port.
+        text = self.SERVER_README.read_text(encoding="utf-8")
+        for needle in ("8883", "8084", "8443", "MQTT_TLS_CA"):
+            assert needle in text, f"server/README.md must describe the Phase E default {needle!r}"
+        assert "plaintext `MQTT_PORT=1883`" not in text, (
+            "the stale 'plaintext 1883 until Phase E' note must be removed"
+        )
+        assert "stays opt-in until TLS is enabled" not in text
+
+    def test_development_docs_describe_phase_e_and_drop_stale_note(self):
+        text = (REPO_ROOT / "docs" / "development.md").read_text(encoding="utf-8")
+        assert "8883" in text, "development.md must describe the mqtts 8883 default"
+        assert "plaintext `MQTT_PORT=1883`" not in text, (
+            "the stale 'plaintext 1883 until Phase E' note must be removed"
+        )
+
+    def test_env_example_describes_phase_e_tls_defaults(self):
+        text = self.ENV_EXAMPLE_FILE.read_text(encoding="utf-8")
+        for needle in ("8883", "8443", "gen-certs.sh"):
+            assert needle in text, f".env.example must describe the Phase E default {needle!r}"
 
     def test_docs_document_env_and_certs_bootstrap(self):
         for path in (self.SERVER_README, self.DEVELOPMENT_DOCS):

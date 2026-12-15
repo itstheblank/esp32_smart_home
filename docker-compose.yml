@@ -19,10 +19,11 @@ services:
       - EMQX_ESP32_PASSWORD=${EMQX_ESP32_PASSWORD:-}
       - EMQX_SERVER_PASSWORD=${EMQX_SERVER_PASSWORD:-}
       - EMQX_MOBILE_PASSWORD=${EMQX_MOBILE_PASSWORD:-}
-      # Phase 5A Task A2: TLS listeners on 8883 (mqtts) / 8084 (wss). Disabled
-      # by default so the legacy anonymous stack keeps working without certs;
-      # set to true together with scripts/gen-certs.sh output mounted below.
-      - EMQX_TLS_ENABLED=${EMQX_TLS_ENABLED:-false}
+      # Phase 5A Task A2 introduced the TLS listeners (8883 mqtts / 8084 wss);
+      # Phase E1 Task E1 flips them ON by default so the server container can
+      # speak mqtts://:8883 with its mounted CA (see MQTT_TLS_CA below). The
+      # legacy classroom stack opts out explicitly via .env.
+      - EMQX_TLS_ENABLED=${EMQX_TLS_ENABLED:-true}
     ports:
       - "1883:1883"               # MQTT TCP for ESP32, Android App, MQTTX
       - "8083:8083"               # MQTT WebSocket for Mobile App / Prototype
@@ -54,7 +55,11 @@ services:
         condition: service_healthy
     environment:
       - MQTT_BROKER=broker
-      - MQTT_PORT=1883
+      # Phase E1 Task E1: the server speaks mqtts://:8883 to the broker with
+      # certificate verification against the mounted CA. These four settings
+      # (EMQX_TLS_ENABLED=true, MQTT_PORT=8883, MQTT_TLS_CA, ca.crt mount) form
+      # one atomic set — flipping any of them alone breaks the broker link.
+      - MQTT_PORT=${MQTT_PORT:-8883}
       - WEB_HOST=0.0.0.0
       - WEB_PORT=5000
       # Phase 5B Task B2: the server connects as the scoped (non-superuser)
@@ -62,20 +67,31 @@ services:
       # explicit MQTT_PASSWORD override is set in .env.
       - MQTT_USERNAME=${MQTT_USERNAME:-server}
       - MQTT_PASSWORD=${MQTT_PASSWORD:-${EMQX_SERVER_PASSWORD:-}}
-      # Phase 5B decision: MQTT_TLS_CA stays opt-in (empty default, no CA
-      # mount yet). With MQTT_PORT=1883 and EMQX_TLS_ENABLED=false a non-empty
-      # CA would make paho tls_set() speak TLS to the plaintext listener and
-      # permanently break the broker connection. Phase E1 flips MQTT_PORT=8883
-      # + EMQX_TLS_ENABLED=true + this CA + the ./certs/ca.crt mount as ONE
-      # consistent set.
-      - MQTT_TLS_CA=${MQTT_TLS_CA:-}
+      - MQTT_TLS_CA=${MQTT_TLS_CA:-/run/certs/ca.crt}
       - MQTT_TLS_INSECURE=${MQTT_TLS_INSECURE:-false}
       - SERVER_AUTH_TOKEN=${SERVER_AUTH_TOKEN:-}
-      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-*}
+      # Phase E1: the default profile is hardened, which fails fast without a
+      # SERVER_AUTH_TOKEN and refuses CORS "*". The stale ":-*" fallback is
+      # gone for exactly that reason — an empty allowlist is the safe default.
+      - SERVER_SECURITY_PROFILE=${SERVER_SECURITY_PROFILE:-hardened}
+      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-}
+      # Phase E2 Task E2: native HTTPS. The server wraps its WEB_PORT (5000)
+      # listener in TLS with the mounted server certificate; browsers reach
+      # the dashboard on https://localhost:8443 (see ports below). Both paths
+      # must be set together or main.py fails fast.
+      - WEB_TLS_CERT=${WEB_TLS_CERT:-/run/certs/server.crt}
+      - WEB_TLS_KEY=${WEB_TLS_KEY:-/run/certs/server.key}
     volumes:
       - ./server/data:/app/data   # Persist rules across container restarts
+      # Phase E1: broker CA for mqtts://:8883 verification (MQTT_TLS_CA).
+      - ./certs/ca.crt:/run/certs/ca.crt:ro
+      # Phase E2: server TLS material for the native HTTPS listener.
+      - ./certs/server.crt:/run/certs/server.crt:ro
+      - ./certs/server.key:/run/certs/server.key:ro
     ports:
-      - "5000:5000"               # Web Dashboard (access via http://localhost:5000)
+      # Phase E2: the container's 5000 listener speaks TLS (WEB_TLS_CERT/KEY);
+      # the dashboard is https://localhost:8443 (override via WEB_PUBLISH_PORT).
+      - "${WEB_PUBLISH_PORT:-8443}:5000"
 
 volumes:
   smart-home-emqx-data:

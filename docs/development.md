@@ -66,24 +66,34 @@ riêng và chỉ đụng đúng slice ACL của mình.
   có PKI nội bộ (TLS broker/server/mobile).
 - Server web kết nối EMQX bằng role `server` (không phải superuser);
   `MQTT_PASSWORD` phải khớp `EMQX_SERVER_PASSWORD` (hoặc để trống để tự kế thừa).
-- Lưu ý TLS: ở giai đoạn này server vẫn chạy plaintext `MQTT_PORT=1883` có
-  mật khẩu; `MQTT_TLS_CA` để trống cho tới khi Phase E bật đồng thời
-  `8883` + `EMQX_TLS_ENABLED=true` — bật CA khi cổng còn 1883 sẽ làm server
-  không kết nối nổi broker.
+- Lưu ý TLS (mặc định Phase E): broker bật **MQTTS `8883`** / **WSS `8084`**;
+  server kết nối qua `mqtts://broker:8883` và xác minh chứng chỉ broker bằng
+  CA được mount (`MQTT_TLS_CA=/run/certs/ca.crt`); dashboard chạy HTTPS trên
+  cổng publish **`8443`** (đổi bằng `WEB_PUBLISH_PORT`).
 
 ### Chế độ legacy cho lớp học / demo (escape hatch)
 
-Muốn quay lại hành vi nặc danh như trước khi harden, phải khai báo **tường minh**
-trong `.env` (không bao giờ là mặc định):
+Muốn quay lại hành vi nặc danh, plaintext như trước khi harden, phải khai báo
+**tường minh và ĐỦ BỘ** trong `.env` (không bao giờ là mặc định — thiếu một
+mục sẽ để lại stack nửa vời, ví dụ TLS vẫn bật trong khi listener đã về
+plaintext):
 
 ```bash
 EMQX_SECURITY_PROFILE=legacy
 EMQX_AUTH_ENABLED=false
 EMQX_TLS_ENABLED=false
+SERVER_SECURITY_PROFILE=legacy
+MQTT_PORT=1883
+MQTT_TLS_CA=
+WEB_TLS_CERT=
+WEB_TLS_KEY=
+WEB_PUBLISH_PORT=5000
+CORS_ALLOWED_ORIGINS=*
 ```
 
-Khi đó ACL allow-all kiểu legacy được render và broker không xác thực — chỉ dùng
-trong mạng lab mà bạn toàn quyền kiểm soát.
+Khi đó ACL allow-all kiểu legacy được render, broker không xác thực và không
+TLS, server nối plaintext MQTT 1883 và dashboard chạy HTTP thuần trên cổng
+5000 — chỉ dùng trong mạng lab mà bạn toàn quyền kiểm soát.
 
 ## Tham khảo
 
