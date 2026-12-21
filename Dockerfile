@@ -26,6 +26,20 @@ COPY docker/emqx/acl.conf /opt/emqx/etc/acl.conf
 COPY docker/emqx/acl.conf /opt/emqx/etc/acl.conf.template
 COPY --chmod=0755 docker/emqx/entrypoint.sh /usr/local/bin/smart-home-emqx-entrypoint.sh
 
+# Phase 5I — Trivy fix: the emqx/emqx-enterprise:6.2.4 base image ships
+# login.defs + passwd 1:4.17.4-2+deb13u1, which Trivy flags as
+# CVE-2026-150246 (HIGH, fixed in 1:4.17.5-0+deb13u1 in the trixie-security
+# repo). The base image already enables trixie-security in
+# /etc/apt/sources.list.d/debian.sources, so `apt-get update` +
+# `--only-upgrade` pulls the patched versions — no new apt source needed.
+# Build-time only: the final USER directive (below) restores the
+# non-root emqx runtime identity.
+USER root
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends --only-upgrade login.defs passwd; \
+    rm -rf /var/lib/apt/lists/*
+
 # Run as the dedicated non-root emqx user shipped by the base image (Trivy DS-0031).
 USER emqx
 
