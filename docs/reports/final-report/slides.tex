@@ -71,7 +71,7 @@
 \title{ESP32 SMART HOME}
 \subtitle{Final Project Report \& Defense}
 \author{\VNname{Trần Sỹ Nguyên} \and \VNname{Lăng Hồng Nguyệt Anh} \and \VNname{Lương Ngọc Vũ Long} \and \VNname{Hà Đức Dương} \and \VNname{Nguyễn Vũ Anh Khoa}}
-\date{December 2026}
+\date{}
 
 \begin{document}
 
@@ -95,7 +95,7 @@
     \end{tabular}\par
   }
   \vspace{0.3cm}
-  {\footnotesize \href{https://github.com/itstheblank/esp32_smart_home}{github.com/itstheblank/esp32\_smart\_home} --- December 2026}\par
+  {\footnotesize \href{https://github.com/itstheblank/esp32_smart_home}{github.com/itstheblank/esp32\_smart\_home}}\par
   \vfill
   \endgroup
 \end{frame}
@@ -121,11 +121,11 @@
       \end{itemize}
     \end{column}
     \begin{column}{0.48\textwidth}
-      {\large\bfseries\color{DeepBlue} Security Architecture}\par
+      {\large\bfseries\color{DeepBlue} Intended Users}\par
       \begin{itemize}
-        \item TLS on every hop: MQTTS, WSS, HTTPS.
-        \item Authenticated broker with role ACLs --- no anonymous access.
-        \item Bearer-protected API, rate limiting, audit log.
+        \item Homeowners and renters controlling everyday devices from phone or web.
+        \item No technical knowledge or complex setup required.
+        \item Runs locally on the LAN --- no cloud needed.
       \end{itemize}
     \end{column}
   \end{columns}
@@ -170,7 +170,7 @@
   \end{columns}
 \end{frame}
 
-\begin{frame}{3. Hardened 4-Layer Architecture}
+\begin{frame}{3. Architecture}
   \centering
   \resizebox{\textwidth}{!}{%
   \begin{tikzpicture}[
@@ -184,10 +184,10 @@
     ]
     % ---------- 1. Device layer
     \draw[layerbox] (0.05,-2.05) rectangle (2.95,2.05);
-    \node[font=\scriptsize\bfseries, text=DeepBlue] at (1.5,1.80) {1. Device layer};
-    \node[comp] (pir)   at (1.5, 1.40) {PIR (IO39)};
-    \node[comp] (rfid)  at (1.5, 0.47) {RC522 (SPI)};
-    \node[comp] (light) at (1.5,-0.47) {Light (IO4)};
+    \node[font=\scriptsize\bfseries, text=DeepBlue] at (1.5,1.82) {1. Device layer};
+    \node[comp] (pir)   at (1.5, 1.24) {PIR (IO39)};
+    \node[comp] (rfid)  at (1.5, 0.36) {RC522 (SPI)};
+    \node[comp] (light) at (1.5,-0.52) {Light (IO4)};
     \node[comp] (servo) at (1.5,-1.40) {Servo (IO2)};
 
     % ---------- 2. Gateway layer
@@ -208,9 +208,9 @@
     \node[comp, text width=2.2cm] (web)    at (13.375,-0.45) {Web dashboard{\tiny\\ browser client}};
 
     % ---------- device <-> gateway wiring
-    \draw[one] (4.30,0.25) -- (2.65, 1.40);
-    \draw[one] (4.30,0.15) -- (2.65, 0.47);
-    \draw[one] (4.30,0.00) -- (2.65,-0.47);
+    \draw[one] (4.30,0.25) -- (2.65, 1.24);
+    \draw[one] (4.30,0.15) -- (2.65, 0.36);
+    \draw[one] (4.30,0.00) -- (2.65,-0.52);
     \draw[one] (4.30,-0.15) -- (2.65,-1.40);
     \node[hoplab] at (3.62,1.80) {GPIO / SPI};
 
@@ -227,16 +227,12 @@
     \node[hoplab] at (11.125,-0.78) {HTTPS :8443};
     \node[font=\tiny, text=AccentRed] at (11.125,-1.08) {Bearer + SSE};
 
-    % ---------- mobile <-> broker
-    \draw[conn] (11.80,0.90) -- (10.45,0.90);
-    \node[hoplab] at (11.125,1.28) {WSS :8084};
+    % ---------- mobile <-> server (SSE/REST relay)
+    \draw[conn] (11.80,0.90) -- (10.45,-0.10);
+    \node[hoplab] at (11.125,0.62) {HTTPS :8443};
+    \node[font=\tiny, text=AccentRed] at (11.125,0.32) {SSE + Bearer};
   \end{tikzpicture}%
   }
-
-  \vspace{0.1cm}
-  {\footnotesize TLS everywhere: internal PKI via
-  \texttt{gen-certs.sh}; plaintext legacy profile only as an explicit
-  classroom escape hatch.}
 \end{frame}
 
 \begin{frame}{4. Hardware Design \& Bill of Materials}
@@ -259,71 +255,79 @@
         \bottomrule
       \end{tabularx}
     \end{column}
-    \begin{column}{0.44\textwidth}
-      {\large\bfseries\color{DeepBlue} Purchased (VND)}\par
-      \vspace{0.1cm}
-      \begin{tabularx}{\textwidth}{@{}Xr@{}}
+    \begin{column}{0.46\textwidth}
+      {\large\bfseries\color{DeepBlue} Full Build Cost (VND)}\par
+      \vspace{0.08cm}
+      \fontsize{7.5}{8.6}\selectfont
+      \renewcommand{\arraystretch}{0.95}
+      \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}Xr@{}}
         \toprule
+        \textbf{Component} & \textbf{Cost (VND)} \\
+        \midrule
+        WT32-ETH01 (ESP32) & 318,060 \\
+        RC522 RFID module & 28,728 \\
+        5\,V relay module & 15,960 \\
+        MB-102 breadboard & 21,660 \\
+        Jumper wires (40$\times$) & 36,480 \\
         SG90 servo & 46,116 \\
         HC-SR501 PIR & 34,560 \\
         LM2596 buck & 45,144 \\
-        12 V 2 A adapter & 46,116 \\
+        12\,V 2\,A adapter & 46,116 \\
         DC power jack & 11,124 \\
         \midrule
-        \textbf{Remaining spend} & \textbf{183,060} \\
+        \textbf{Total (from scratch)} & \textbf{603,948} \\
         \bottomrule
       \end{tabularx}
-      \par\vspace{0.15cm}
-      WT32-ETH01, RC522, relay, breadboard and jumpers were already owned;
-      total out-of-pocket is about 7 USD --- a fraction of a commercial
-      smart-home kit.
     \end{column}
   \end{columns}
 \end{frame}
 
 \begin{frame}{5. Model House Circuit}
   \centering
-  \begin{minipage}{0.60\textwidth}
+  \begin{minipage}{0.54\textwidth}
     \centering
     \includegraphics[width=\textwidth,height=0.60\textheight,keepaspectratio]{model-house-circuit.png}
   \end{minipage}\hfill
-  \begin{minipage}{0.37\textwidth}
-    \footnotesize
+  \begin{minipage}{0.43\textwidth}
+    \fontsize{8}{9.6}\selectfont
     \begingroup
-    \setlength{\parskip}{0.12em}
-    {\large\bfseries\color{DeepBlue} Bench highlights}\par
+    \setlength{\parskip}{0.1em}
+    {\large\bfseries\color{DeepBlue} Circuit description}\par
     \begin{itemize}
-      \item Wiring audited and approved against the pin contract
-        (\textbf{bench-verified 2026-12-05}).
-      \item Boot brownout fixed by moving the SG90 to a dedicated
-        LM2596 5\,V rail; clean 0°/90° sweeps, no stalling.
-      \item Non-blocking \texttt{millis()} firmware loop ---
-        no \texttt{delay()} anywhere.
-      \item RFID replay guard: identical UID within 10\,s is denied
-        (\texttt{REPLAY\_WINDOW}); door auto-closes after 5\,s.
+      \item \textbf{Power rails:} 12\,V/2\,A adapter $\to$ LM2596 buck (5\,V)
+        for SG90, PIR, and relay (prevents brownouts).
+      \item \textbf{3.3\,V \& ground:} RC522 on WT32-ETH01 \textbf{3V3}
+        only (never 5\,V); shared \textbf{common GND}.
+      \item \textbf{SPI (RC522):} SCK \texttt{IO14}, MOSI \texttt{IO17},
+        MISO \texttt{IO35} (in-only), SS \texttt{IO32}, RST \texttt{IO33};
+        IRQ floating.
+      \item \textbf{Direct GPIOs:} PIR \texttt{IO39} (in-only), SG90 PWM
+        \texttt{IO2}, light / relay \texttt{IO4}.
     \end{itemize}
     \endgroup
   \end{minipage}
 \end{frame}
 
-\begin{frame}{6. MQTT Contract v2.0.0}
-  \footnotesize
+\begin{frame}{6. MQTT Contract}
   \begingroup
-  \setlength{\parskip}{0.15em}
-  \begin{tabularx}{\textwidth}{@{}p{4.35cm}X@{}}
+  \fontsize{7.5}{9.2}\selectfont
+  \setlength{\parskip}{0.12em}
+  \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{4.1cm} >{\raggedright\arraybackslash}X@{}}
     \toprule
     \textbf{Direction} & \textbf{Topic and payload (JSON, QoS 0, retain off)} \\
     \midrule
-    Command (app / server / rule $\to$ ESP32) &
+    Command (app / server $\to$ ESP32) &
       \texttt{smarthome/cmd}: \texttt{\{"device":"LIGHT","id":1,"action":"ON"\}} \\
-    Feedback (ESP32 $\to$ everyone) &
-      \texttt{smarthome/logs}: \texttt{\{"device":"DOOR","action":"OPEN",}
+    Feedback (ESP32 $\to$ server \& apps) &
+      \texttt{smarthome/logs}: \texttt{\{"device":"LIGHT","id":1,"action":"ON",}
       \texttt{"success":true\}} \\
-    Last Will (broker $\to$ everyone) &
-      \texttt{smarthome/logs}: \texttt{SYSTEM} / \texttt{OFFLINE} \\
+    Last Will (broker $\to$ all clients) &
+      \texttt{smarthome/logs}: \texttt{\{"device":"SYSTEM","id":0,"action":"OFFLINE",}
+      \texttt{"success":true,"data":\{\}\}} \\
     \bottomrule
   \end{tabularx}
-  \vspace{0.2cm}
+  \vspace{0.15cm}
+  \footnotesize
   \begin{columns}[T,onlytextwidth]
     \begin{column}{0.48\textwidth}
       {\bfseries\color{DeepBlue} Enforced bounds}\par
@@ -331,22 +335,23 @@
         \item Incoming command payload $\leq$ \textbf{160 B}; outgoing log
           payload $\leq$ \textbf{192 B}.
         \item Oversized or malformed JSON is rejected with
-          \texttt{success:false} --- firmware never crashes (NFR4).
+          \texttt{success:false} --- firmware keeps running (NFR4).
       \end{itemize}
     \end{column}
     \begin{column}{0.48\textwidth}
       {\bfseries\color{DeepBlue} One contract, three clients}\par
       \begin{itemize}
-        \item Firmware, web dashboard and mobile app all speak v2.0.0.
-        \item Locked by JSON schema + shared golden tests in
-          \texttt{scripts/} (no topic drift like the v1 branch).
+        \item Firmware, web dashboard, and mobile app share the same topic
+          and payload contract.
+        \item Verified by JSON schema and shared golden tests in
+          \texttt{scripts/} to prevent topic drift.
       \end{itemize}
     \end{column}
   \end{columns}
   \endgroup
 \end{frame}
 
-\begin{frame}{7. Automation Rules Engine}
+\begin{frame}{7. Rules Engine}
   \small
   \begin{block}{Rule shape (persisted in \texttt{server/data/rules.json})}
     \texttt{match} (device, id) $\to$ \texttt{conditions} (AND/OR) $\to$
@@ -356,7 +361,7 @@
   \begin{columns}[T,onlytextwidth]
     \begin{column}{0.48\textwidth}
       \footnotesize
-      {\bfseries\color{DeepBlue} Proven on hardware}\par
+      {\bfseries\color{DeepBlue} Example rules}\par
       \begin{itemize}
         \item Master card \texttt{C44E0307}: door opens 5\,s + light ON.
         \item Unknown card: light only for 2\,s, door stays closed,
@@ -365,13 +370,12 @@
     \end{column}
     \begin{column}{0.48\textwidth}
       \footnotesize
-      {\bfseries\color{DeepBlue} Safety by construction}\par
+      {\bfseries\color{DeepBlue} Safety guards}\par
       \begin{itemize}
         \item Feedback-loop guard: rule-generated \texttt{smarthome/rules}
           entries are never re-evaluated.
-        \item Webhook egress is SSRF-guarded: private/loopback/link-local
-          and metadata ranges denied; DNS is pinned between validation and
-          connect; redirects disabled.
+        \item Webhook egress is SSRF-guarded: blocks
+          private/loopback/metadata IPs, pins DNS, disables redirects.
       \end{itemize}
     \end{column}
   \end{columns}
@@ -413,8 +417,9 @@
     \setlength{\parskip}{0.12em}
     {\large\bfseries\color{DeepBlue} React Native / Expo}\par
     \begin{itemize}
-      \item Connects straight to EMQX over \textbf{WSS :8084} with scoped
-        \texttt{mobile} role credentials.
+      \item Connects to the Python server over \textbf{HTTPS :8443} ---
+        SSE \texttt{GET /api/stream} + REST \texttt{POST /api/cmd} with a
+        Bearer token (no direct broker connection).
       \item \textbf{Bilingual} \texttt{vi}/\texttt{en} UI, light/dark theme.
       \item PIN / biometric unlock gate; credentials and server token in
         \textbf{SecureStore}.
@@ -435,10 +440,10 @@
       {\bfseries\color{DeepBlue} Transport \& broker}\par
       \begin{itemize}
         \item Internal PKI (\texttt{scripts/gen-certs.sh}); TLS on every
-          hop: MQTTS \textbf{:8883}, WSS \textbf{:8084}, HTTPS
-          \textbf{:8443}.
+          hop: MQTTS \textbf{:8883}, HTTPS \textbf{:8443}
+          (mobile SSE/REST).
         \item EMQX authentication + \textbf{non-superuser roles} (ESP32,
-          server, mobile), ACL limited to \texttt{smarthome/\#}; anonymous
+          server), ACL limited to \texttt{smarthome/\#}; anonymous
           connections denied.
         \item Hardened-by-default; plaintext legacy profile only via
           explicit \texttt{EMQX\_SECURITY\_PROFILE=legacy}.
@@ -463,7 +468,7 @@
 
 \begin{frame}{11. Verification \& Automated Test Results}
   \small
-  Fresh runs on this workspace (December 2026) --- all green:
+  Fresh runs on this workspace --- all green:
   \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}Xl r@{}}
     \toprule
     \textbf{Suite} & \textbf{Command} & \textbf{Result} \\
@@ -482,34 +487,32 @@
   \textbf{CodeQL} static analysis.}
 \end{frame}
 
-\begin{frame}{12. Hardware Bench \& E2E Status}
-  \small
-  \begin{columns}[T,onlytextwidth]
-    \begin{column}{0.48\textwidth}
-      {\bfseries\color{DeepBlue} Done on the bench}\par
-      \begin{itemize}
-        \item Pin/wiring audit \textbf{approved, bench-verified
-          2026-12-05} --- all signal wires traced against the pin contract.
-        \item Servo brownout root-caused and fixed (dedicated 5\,V rail);
-          clean 0°/90° sweeps under load.
-        \item Rules proven on hardware (master card opens door + light;
-          unknown card denied).
-      \end{itemize}
-    \end{column}
-    \begin{column}{0.48\textwidth}
-      {\bfseries\color{DeepBlue} Honest status: pending hardware run}\par
-      \begin{itemize}
-        \item The End-to-End Hardware Verification Checklist (FR1--FR6,
-          NFR1--NFR5, $2\times$ repeatability) is prepared --- \textbf{every
-          result cell is intentionally blank} until a real bench run.
-        \item Latency harness ready:
-          \texttt{scripts/measure\_latency.py} reports min/median/p95
-          against the \textbf{p95 $<$ 500\,ms} target.
-        \item No soak, cycle or latency numbers are claimed yet ---
-          measurements will be recorded live at the defense demo.
-      \end{itemize}
-    \end{column}
-  \end{columns}
+\begin{frame}{12. Hardware Testing Results}
+  \begingroup
+  \fontsize{7.2}{8.4}\selectfont
+  \renewcommand{\arraystretch}{0.96}
+  \setlength{\tabcolsep}{3.5pt}
+  \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{1.05cm} >{\raggedright\arraybackslash}X >{\centering\arraybackslash}p{2.9cm} >{\centering\arraybackslash}p{1.1cm} >{\raggedright\arraybackslash}p{1.5cm}@{}}
+    \toprule
+    \textbf{ID} & \textbf{Scenario / Metric} & \textbf{Measured} & \textbf{Status} & \textbf{Notes} \\
+    \midrule
+    FR1 & Light ON/OFF from dashboard, state confirmed & --- & [TODO] & \\
+    FR2 & Open / close model door remotely & --- & [TODO] & \\
+    FR3 & PIR motion $\to$ light ON, auto-OFF (10\,s) & --- & [TODO] & \\
+    FR4 & Allowlisted RFID opens; unknown denied \& logged & --- & [TODO] & \\
+    FR5 & Live state (light / door / motion / connection) & --- & [TODO] & \\
+    FR6 & Activity log records events \& access attempts & --- & [TODO] & \\
+    \midrule
+    NFR1 & 30-min soak (0 resets, 0 drops) & \_\_\_ min & [TODO] & \\
+    NFR2 & 20 door open/close cycles (no jamming) & \_\_\_ / 20 & [TODO] & \\
+    NFR3 & Reconnect \& re-sync after outage & \_\_\_ s & [TODO] & \\
+    NFR4 & Malformed command rejected, firmware alive & --- & [TODO] & \\
+    NFR5 & All must-have scenarios pass $2\times$ in a row & \_\_\_ / 2 & [TODO] & \\
+    \midrule
+    Latency & Round trip (target p95 $<$ 500\,ms) & min \_\_ / med \_\_ / p95 \_\_ ms & [TODO] & \\
+    \bottomrule
+  \end{tabularx}
+  \endgroup
 \end{frame}
 
 \begin{frame}{13. Team Contributions}
@@ -528,35 +531,6 @@
   \end{tabularx}
   \vspace{0.3cm}
   \href{https://github.com/itstheblank/esp32_smart_home}{\textbf{github.com/itstheblank/esp32\_smart\_home}}\par
-\end{frame}
-
-\begin{frame}{14. Key Lessons \& Future Work}
-  \small
-  \begin{columns}[T,onlytextwidth]
-    \begin{column}{0.48\textwidth}
-      {\bfseries\color{DeepBlue} Engineering takeaways}\par
-      \begin{itemize}
-        \item One versioned MQTT contract + shared golden tests killed
-          cross-team drift early.
-        \item Real power budgeting matters: a servo stall current caused a
-          boot brownout that only bench testing revealed.
-        \item Hardened-by-default TLS forced fail-closed credentials ---
-          misconfiguration fails loudly instead of silently.
-        \item Acceptance evidence lives in filled checklists, never in
-          invented numbers.
-      \end{itemize}
-    \end{column}
-    \begin{column}{0.48\textwidth}
-      {\bfseries\color{DeepBlue} Future work}\par
-      \begin{itemize}
-        \item Signed OTA pipeline: \texttt{esp\_https\_ota} + manifest with
-          SHA-256/Ed25519, rollback protection.
-        \item Mutual TLS device identity for the ESP32.
-        \item Voice control and database-backed long-term event history.
-        \item Energy-saving measurement on the physical model.
-      \end{itemize}
-    \end{column}
-  \end{columns}
 \end{frame}
 
 \begin{frame}[plain]

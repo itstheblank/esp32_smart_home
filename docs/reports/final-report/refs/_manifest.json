@@ -1,0 +1,57 @@
+[
+  {
+    "component": "WT32-ETH01 ESP32 Ethernet WiFi",
+    "shop": "thegioiic.com",
+    "title": "WT32-ETH01 Module WiFi Bluetooth RJ45 Gateway",
+    "url": "https://www.thegioiic.com/wt32-eth01-module-wifi-bluetooth-rj45-gateway",
+    "price": 318060,
+    "screenshot": "/home/ubuntu/Workspace/Personal Projects/IOT Project/docs/reports/final-report/refs/wt32-eth01.png",
+    "status": "ok",
+    "avail": "https://schema.org/OutOfStock",
+    "note": "WT32-ETH01 Module WiFi Bluetooth RJ45 Gateway variant."
+  },
+  {
+    "component": "Module RFID RC522",
+    "shop": "thegioiic.com",
+    "title": "RC522 Mạch Đọc Ghi IC RFID",
+    "url": "https://www.thegioiic.com/rc522-mach-doc-ghi-ic-rfid",
+    "price": 28728,
+    "screenshot": "/home/ubuntu/Workspace/Personal Projects/IOT Project/docs/reports/final-report/refs/rc522.png",
+    "status": "ok",
+    "avail": "https://schema.org/InStock",
+    "note": "Standard RC522 RFID read/write module."
+  },
+  {
+    "component": "Module Relay 5V 1 kênh",
+    "shop": "thegioiic.com",
+    "title": "Module 1 Relay 5V Kích Mức Cao/Thấp",
+    "url": "https://www.thegioiic.com/module-1-relay-5v-kich-muc-cao-thap",
+    "price": 15960,
+    "screenshot": "/home/ubuntu/Workspace/Personal Projects/IOT Project/docs/reports/final-report/refs/relay-5v.png",
+    "status": "ok",
+    "avail": "https://schema.org/InStock",
+    "note": "1-channel 5V relay, high/low level trigger."
+  },
+  {
+    "component": "Breadboard MB-102 830 lỗ",
+    "shop": "thegioiic.com",
+    "title": "MB-102 Breadboard Cắm Linh Kiện 830 Lỗ",
+    "url": "https://www.thegioiic.com/mb-102-breadboard-cam-linh-kien-830-lo",
+    "price": 21660,
+    "screenshot": "/home/ubuntu/Workspace/Personal Projects/IOT Project/docs/reports/final-report/refs/mb102-breadboard.png",
+    "status": "ok",
+    "avail": "https://schema.org/InStock",
+    "note": "MB-102 breadboard, 830 holes."
+  },
+  {
+    "component": "Dây cắm testboard jumper 40 sợi (20cm)",
+    "shop": "thegioiic.com",
+    "title": "Dây Cắm Testboard Đực-Đực Dài 20cm Màu Đen",
+    "url": "https://www.thegioiic.com/day-cam-testboard-duc-duc-dai-20cm-mau-den",
+    "price": 912,
+    "screenshot": "/home/ubuntu/Workspace/Personal Projects/IOT Project/docs/reports/final-report/refs/jumper-wires.png",
+    "status": "ok",
+    "avail": "https://schema.org/InStock",
+    "note": "M-M 20cm jumper wire sold per sợi (912 đ/sợi). Shop doesn't bundle 40 wires as a single SKU — quote per-wire and note 40× cost."
+  }
+]
