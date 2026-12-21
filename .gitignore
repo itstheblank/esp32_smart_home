@@ -61,6 +61,9 @@ secrets.json
 # Tool and AI Assistant settings
 .claude/
 mobile/mobile_app/.claude/
+# Agent skills (managed locally, not tracked in git)
+.agents/skills/*
+skills/
 
 # Runtime-generated rule state (seeded from rules.example.json at container
 # startup; persists only on the host, never tracked in git)
