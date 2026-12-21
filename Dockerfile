@@ -17,9 +17,8 @@ ENV EMQX_SECURITY_PROFILE=legacy
 # Port 1883:  Standard MQTT TCP Port (ESP32, Android app, MQTTX)
 # Port 8083:  MQTT over WebSocket (Mobile App / Prototype)
 # Port 8883:  MQTT over TLS (enabled at runtime via EMQX_TLS_ENABLED + certs/)
-# Port 8084:  MQTT over WebSocket Secure (enabled via EMQX_TLS_ENABLED + certs/)
 # Port 18083: EMQX Web Dashboard
-EXPOSE 1883 8083 8883 8084 18083
+EXPOSE 1883 8083 8883 18083
 
 # Task 4: ship the ACL template (rendered per-profile at startup by the
 # entrypoint wrapper) and the auth-aware entrypoint.

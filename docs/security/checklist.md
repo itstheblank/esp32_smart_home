@@ -17,10 +17,10 @@ deviation) before a release, demo from a shared network, or deployment.
 
 ## 2. Identity & endpoints (hardened profile)
 
-- [ ] `.env` created from `.env.example`; all four required secrets non-empty (`EMQX_ESP32_PASSWORD`, `EMQX_SERVER_PASSWORD`, `EMQX_MOBILE_PASSWORD`, `SERVER_AUTH_TOKEN`) — nothing left at example/empty values (`MQTT_PASSWORD` stays empty in `.env` so the server inherits `EMQX_SERVER_PASSWORD` via the compose default)
+- [ ] `.env` created from `.env.example`; all required secrets non-empty (`EMQX_ESP32_PASSWORD`, `EMQX_SERVER_PASSWORD`, `SERVER_AUTH_TOKEN`) — nothing left at example/empty values (`MQTT_PASSWORD` stays empty in `.env` so the server inherits `EMQX_SERVER_PASSWORD` via the compose default; there is no `mobile` broker role since the WSS→SSE migration)
 - [ ] Every `/api/*` GET returns **401** without a token except `/api/health` and `/api/auth/status`; with the Bearer token they return 200
 - [ ] All mobile↔server calls carry `Authorization: Bearer`; token lives in SecureStore (not AsyncStorage); cold join hydrates via the authenticated client
-- [ ] Mobile↔EMQX connects on `wss://:8084` with role creds; anonymous connect rejected; CA validated (public cert or OS-installed CA — see threat model R4)
+- [ ] Mobile↔Server transport is HTTPS `:8443` (SSE `GET /api/stream` + `POST /api/cmd` with Bearer auth); no direct mobile→EMQX/WSS connection remains; CA validated (public cert or OS-installed CA — see threat model R4)
 - [ ] Server↔EMQX: `MQTT_PORT=8883` + `MQTT_TLS_CA` mounted + `server` role, **not** superuser, ACL-limited to `smarthome/#`
 - [ ] CORS: no wildcard in hardened; `.env` `CORS_ALLOWED_ORIGINS` is an explicit allowlist (or empty for dashboard-only use)
 

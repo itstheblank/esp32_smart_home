@@ -3,6 +3,7 @@ import {
   ServerApiClient,
   ServerApiError,
   buildServerBaseUrl,
+  buildStreamUrl,
   parseServerUrlInput,
   resolveServerApiBaseUrl,
   DEFAULT_SERVER_PORT,
@@ -468,5 +469,105 @@ describe('ServerApiClient — per-request token provider (Phase 5F — Task F3)'
 
     await client.listRules();
     expect(calls[0].init?.headers).toMatchObject({ Authorization: 'Bearer padded-token' });
+  });
+});
+
+describe('ServerApiClient — command dispatch (WSS → SSE migration, POST /api/cmd)', () => {
+  it('buildStreamUrl appends /api/stream to the REST base URL', () => {
+    expect(buildStreamUrl('https://192.168.1.15:5000')).toBe(
+      'https://192.168.1.15:5000/api/stream'
+    );
+    expect(buildStreamUrl('http://h:5000/')).toBe('http://h:5000/api/stream');
+  });
+
+  it('sendCommand posts the compact command JSON to /api/cmd with Content-Type + Bearer', async () => {
+    const { fetchFn, calls } = makeFetch(() => jsonResponse({ status: 'ok' }));
+    const client = new ServerApiClient({
+      baseUrl: 'http://192.168.1.15:5000',
+      authToken: 'cmd-token',
+      fetchFn,
+    });
+
+    const result = await client.sendCommand({
+      device: 'DOOR',
+      id: 1,
+      action: 'OPEN',
+      data: { tagId: 'C44E0307', tagLen: 4 },
+    });
+
+    expect(calls[0].input).toBe('http://192.168.1.15:5000/api/cmd');
+    expect(calls[0].init?.method).toBe('POST');
+    expect(calls[0].init?.headers).toMatchObject({
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer cmd-token',
+    });
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({
+      device: 'DOOR',
+      id: 1,
+      action: 'OPEN',
+      data: { tagId: 'C44E0307', tagLen: 4 },
+    });
+    expect(result.status).toBe('ok');
+  });
+
+  it('sendCommand normalizes a missing data field to {} (server requires data present-or-absent)', async () => {
+    const { fetchFn, calls } = makeFetch(() => jsonResponse({ status: 'ok' }));
+    const client = new ServerApiClient({ baseUrl: 'http://h:5000', fetchFn });
+
+    await client.sendCommand({ device: 'LIGHT', id: 1, action: 'OFF' });
+
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({
+      device: 'LIGHT',
+      id: 1,
+      action: 'OFF',
+      data: {},
+    });
+  });
+
+  it('maps HTTP 503 (broker not connected) to ServerApiError with the server message', async () => {
+    const { fetchFn } = makeFetch(() =>
+      jsonResponse({ status: 'failed', message: 'MQTT broker not connected' }, 503)
+    );
+    const client = new ServerApiClient({ baseUrl: 'http://h:5000', fetchFn });
+
+    await expect(client.sendCommand({ device: 'LIGHT', id: 1, action: 'ON' })).rejects.toMatchObject({
+      name: 'ServerApiError',
+      status: 503,
+      message: 'MQTT broker not connected',
+    });
+  });
+
+  it('maps HTTP 401 (hardened auth) and HTTP 429 (rate limited) to their statuses', async () => {
+    const { fetchFn } = makeFetch(() =>
+      jsonResponse({ status: 'error', message: 'Unauthorized' }, 401)
+    );
+    const client = new ServerApiClient({ baseUrl: 'http://h:5000', fetchFn });
+    await expect(client.sendCommand({ device: 'LIGHT', id: 1, action: 'ON' })).rejects.toMatchObject({
+      status: 401,
+      message: 'Unauthorized',
+    });
+
+    const { fetchFn: fetchFn2 } = makeFetch(() =>
+      jsonResponse({ status: 'error', message: 'Too Many Requests' }, 429)
+    );
+    const client2 = new ServerApiClient({ baseUrl: 'http://h:5000', fetchFn: fetchFn2 });
+    await expect(
+      client2.sendCommand({ device: 'LIGHT', id: 1, action: 'ON' })
+    ).rejects.toMatchObject({ status: 429, message: 'Too Many Requests' });
+  });
+
+  it('maps HTTP 400 (payload validation) to ServerApiError with the validation message', async () => {
+    const { fetchFn } = makeFetch(() =>
+      jsonResponse(
+        { status: 'error', message: "Invalid action 'CLOSED' for DOOR (allowed: OPEN, CLOSE)" },
+        400
+      )
+    );
+    const client = new ServerApiClient({ baseUrl: 'http://h:5000', fetchFn });
+
+    await expect(client.sendCommand({ device: 'DOOR', id: 1, action: 'CLOSED' })).rejects.toMatchObject({
+      status: 400,
+      message: expect.stringContaining('CLOSED'),
+    });
   });
 });

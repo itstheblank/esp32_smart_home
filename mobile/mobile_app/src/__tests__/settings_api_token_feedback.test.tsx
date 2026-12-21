@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   triggerFeedback: vi.fn(),
   saveApiToken: vi.fn(),
   updateServerApiConfig: vi.fn(),
+  connect: vi.fn(),
   changePin: vi.fn(async () => true),
   setPin: vi.fn(async () => true),
 }));
@@ -63,19 +64,11 @@ vi.mock('../context/MqttContext', () => ({
     isNetworkOffline: false,
     config: {
       host: '192.168.137.1',
-      port: 8084,
-      path: '/mqtt',
       clientId: 'App_Mobile_test',
-      keepAlive: 30,
-      useSsl: true,
     },
     brokerConfig: {
       host: '192.168.137.1',
-      port: 8084,
-      path: '/mqtt',
       clientId: 'App_Mobile_test',
-      keepAlive: 30,
-      useSsl: true,
     },
     lastError: null,
     lastDiagnosticError: null,
@@ -83,7 +76,7 @@ vi.mock('../context/MqttContext', () => ({
     nextRetryAtMs: null,
     reconnectCount: 0,
     sessionGen: 1,
-    connect: vi.fn(),
+    connect: mocks.connect,
     reconnect: vi.fn(),
     disconnect: vi.fn(),
     publish: vi.fn(),
@@ -92,11 +85,7 @@ vi.mock('../context/MqttContext', () => ({
   }),
   DEFAULT_BROKER_CONFIG: {
     host: '192.168.137.1',
-    port: 8084,
-    path: '/mqtt',
     clientId: 'App_Mobile_test',
-    keepAlive: 30,
-    useSsl: true,
   },
 }));
 
@@ -159,12 +148,15 @@ vi.mock('../context/PreferencesContext', () => ({
 }));
 
 const TOKEN_INPUT_PLACEHOLDER = 'cfgApiTokenSavedPlaceholder';
-const SAVE_BUTTON_LABEL = 'btnSaveServerApi';
+const SAVE_BUTTON_LABEL = 'btnSaveConnect';
 
-function fillTokenAndPressSave(token: string): void {
+async function fillTokenAndPressSave(token: string): Promise<void> {
   const input = screen.getByPlaceholderText(TOKEN_INPUT_PLACEHOLDER);
   fireEvent.change(input, { target: { value: token } });
   fireEvent.click(screen.getByText(SAVE_BUTTON_LABEL));
+  // Save & Connect now awaits the config persist before reaching the token
+  // save — let the async handler advance to the SecureStore write first.
+  await waitFor(() => expect(mocks.saveApiToken).toHaveBeenCalledWith(token));
 }
 
 describe('SettingsScreen API token save feedback (Phase F review — Low #4)', () => {
@@ -189,7 +181,10 @@ describe('SettingsScreen API token save feedback (Phase F review — Low #4)', (
     );
 
     render(<SettingsScreen />);
-    fillTokenAndPressSave('tok-abc123');
+    // fillTokenAndPressSave internally awaits `waitFor(saveApiToken called)` —
+    // the synchronous `expect` below must run AFTER that so saveApiToken's
+    // call count is observable in this tick (Round 1 — WSS→SSE persist ordering).
+    await fillTokenAndPressSave('tok-abc123');
 
     expect(mocks.saveApiToken).toHaveBeenCalledWith('tok-abc123');
     // The SecureStore write is still in flight: no "Saved" feedback yet
@@ -225,6 +220,64 @@ describe('SettingsScreen API token save feedback (Phase F review — Low #4)', (
     await waitFor(() => {
       const input = screen.getByPlaceholderText(TOKEN_INPUT_PLACEHOLDER) as HTMLInputElement;
       expect(input.value).toBe('');
+    });
+  });
+});
+
+describe('SettingsScreen Save & Connect ordering race (Round 1 review — WSS→SSE migration)', () => {
+  beforeEach(() => {
+    mocks.showToast.mockClear();
+    mocks.triggerFeedback.mockClear();
+    mocks.saveApiToken.mockReset();
+    mocks.updateServerApiConfig.mockReset();
+    mocks.connect.mockClear();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('[SaveConnect][Ordering] connect() runs only AFTER the updateServerApiConfig persist resolves', async () => {
+    let resolvePersist!: () => void;
+    mocks.updateServerApiConfig.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvePersist = resolve;
+        })
+    );
+
+    render(<SettingsScreen />);
+    fireEvent.change(screen.getByPlaceholderText('e.g. 192.168.1.15:5000'), {
+      target: { value: '10.0.0.9:8443' },
+    });
+    fireEvent.click(screen.getByText(SAVE_BUTTON_LABEL));
+
+    // The persist is still in flight: connect must NOT have run yet
+    expect(mocks.updateServerApiConfig).toHaveBeenCalledTimes(1);
+    expect(mocks.connect).not.toHaveBeenCalled();
+
+    resolvePersist();
+    await waitFor(() => expect(mocks.connect).toHaveBeenCalledTimes(1));
+    expect(mocks.updateServerApiConfig.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.connect.mock.invocationCallOrder[0]
+    );
+    expect(mocks.connect).toHaveBeenCalledWith({ host: '10.0.0.9' });
+  });
+
+  it('[SaveConnect][Ordering][Resolved] connect() follows a resolved persist in the same tick', async () => {
+    mocks.updateServerApiConfig.mockResolvedValue(undefined);
+
+    render(<SettingsScreen />);
+    fireEvent.click(screen.getByText(SAVE_BUTTON_LABEL));
+
+    await waitFor(() => expect(mocks.connect).toHaveBeenCalledTimes(1));
+    expect(mocks.updateServerApiConfig.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.connect.mock.invocationCallOrder[0]
+    );
+    // The mocked fallback broker host feeds parseServerUrlInput → host override
+    expect(mocks.connect).toHaveBeenCalledWith({ host: '192.168.137.1' });
+    expect(mocks.updateServerApiConfig).toHaveBeenCalledWith({
+      serverHost: '192.168.137.1',
     });
   });
 });

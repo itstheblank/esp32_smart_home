@@ -50,9 +50,10 @@ Open your browser at:
 ## Deployment & Security (docker compose, Phase 5B + Phase E)
 
 The broker ships **secure by default**: `EMQX_AUTH_ENABLED=true` with the
-`hardened` ACL profile. Every client (ESP32, server, mobile) must
+`hardened` ACL profile. Every broker client (ESP32, server) must
 authenticate with its own role credential and can only touch its ACL slice;
-anonymous connections are rejected.
+anonymous connections are rejected. The mobile app is not a broker client —
+it consumes the server's HTTPS/SSE + REST surface instead (see below).
 
 ### First-time setup
 
@@ -66,13 +67,18 @@ docker compose up -d
 - `MQTT_PASSWORD` must match `EMQX_SERVER_PASSWORD` (the server connects as
   the scoped, non-superuser `server` broker role; leave it empty to inherit
   `EMQX_SERVER_PASSWORD` automatically).
-- Phase E default posture: the broker serves **MQTTS on 8883** and **WSS on
-  8084**; the web server connects via `mqtts://broker:8883` and verifies the
+- Phase E default posture: the broker serves **MQTTS on 8883** (its only TLS
+  listener — ESP32 and the server are its sole clients); the web server
+  connects via `mqtts://broker:8883` and verifies the
   broker certificate against the mounted CA (`MQTT_TLS_CA=/run/certs/ca.crt`,
   required whenever MQTT credentials are configured under the hardened
   profile). The dashboard listener itself speaks TLS (`WEB_TLS_CERT` /
   `WEB_TLS_KEY`), so browsers reach it on **https://localhost:8443**
-  (override the published port with `WEB_PUBLISH_PORT`).
+  (override the published port with `WEB_PUBLISH_PORT`). Mobile app clients
+  use the same HTTPS listener: live telemetry via SSE
+  (`GET /api/stream`) and command dispatch via `POST /api/cmd`, both
+  Bearer-authenticated — the server relays `smarthome/#` between them and
+  the broker over MQTTS.
 - Under the default `hardened` profile a non-empty `SERVER_AUTH_TOKEN` is
   mandatory: the API endpoints answer `Authorization: Bearer <token>`.
 

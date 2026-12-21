@@ -56,8 +56,9 @@ Thường chỉ cần board ở bước 1 và 5. JTAG/ESP-Prog là lựa chọn 
 ## 6. Chạy docker compose an toàn (Phase 5B)
 
 Từ Phase 5B, broker EMQX mặc định **bật xác thực + profile hardened**: không còn
-kết nối nặc danh, mỗi thành phần (ESP32 / server / mobile) dùng mật khẩu role
-riêng và chỉ đụng đúng slice ACL của mình.
+kết nối nặc danh, mỗi broker client (ESP32 / server) dùng mật khẩu role
+riêng và chỉ đụng đúng slice ACL của mình (app mobile không còn là broker
+client — nó đi qua HTTPS/SSE của server).
 
 - Tạo `.env` từ `.env.example` (`cp .env.example .env`), sinh mật khẩu bằng
   `openssl rand -hex 32`; `.env` đã được git-ignore, `.env.example` là template
@@ -66,10 +67,13 @@ riêng và chỉ đụng đúng slice ACL của mình.
   có PKI nội bộ (TLS broker/server/mobile).
 - Server web kết nối EMQX bằng role `server` (không phải superuser);
   `MQTT_PASSWORD` phải khớp `EMQX_SERVER_PASSWORD` (hoặc để trống để tự kế thừa).
-- Lưu ý TLS (mặc định Phase E): broker bật **MQTTS `8883`** / **WSS `8084`**;
-  server kết nối qua `mqtts://broker:8883` và xác minh chứng chỉ broker bằng
+- Lưu ý TLS (mặc định Phase E, cập nhật sau WSS→SSE): broker chỉ giữ listener
+  **MQTTS `8883`** (hai client duy nhất: ESP32 và server); server kết nối qua
+  `mqtts://broker:8883` và xác minh chứng chỉ broker bằng
   CA được mount (`MQTT_TLS_CA=/run/certs/ca.crt`); dashboard chạy HTTPS trên
-  cổng publish **`8443`** (đổi bằng `WEB_PUBLISH_PORT`).
+  cổng publish **`8443`** (đổi bằng `WEB_PUBLISH_PORT`) và app mobile tiêu thụ
+  telemetry/lệnh qua cùng listener HTTPS này — SSE `GET /api/stream` +
+  REST `POST /api/cmd` với Bearer token, không còn WSS `8084` trực tiếp tới broker.
 
 ### Chế độ legacy cho lớp học / demo (escape hatch)
 

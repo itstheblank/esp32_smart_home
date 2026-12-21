@@ -31,6 +31,7 @@ import {
   saveTab,
   saveUnlockedState,
   migrateSecretsToSecureStorage,
+  migrateLegacyBrokerConfig,
 } from './services/appStorage';
 import { SplashScreen, type SplashMode } from './screens/SplashScreen';
 import { DashboardScreen } from './screens/DashboardScreen';
@@ -64,6 +65,10 @@ function MainApp() {
     let active = true;
     // Phase 5F (Task F1): one-time idempotent legacy secret migration on boot.
     void migrateSecretsToSecureStorage();
+    // WSS→SSE cleanup (best-effort): strips the retired WSS broker fields and
+    // deletes the retired `sm_mqtt_password` from SecureStore. Idempotent, so
+    // running it on every boot is safe; a failure never blocks boot.
+    migrateLegacyBrokerConfig().catch(() => {});
     loadUnlockedState().then((saved) => {
       if (active && !unlockDirtyRef.current && saved !== null) {
         setIsUnlocked(saved);
@@ -233,13 +238,13 @@ export default function AppRoot() {
               <PreferencesProvider>
                 <FeedbackProvider>
                   <LogProvider>
-                    <MqttProvider autoConnect={true}>
-                      <ServerApiProvider>
+                    <ServerApiProvider>
+                      <MqttProvider autoConnect={true}>
                         <DeviceProvider>
                           <MainApp />
                         </DeviceProvider>
-                      </ServerApiProvider>
-                    </MqttProvider>
+                      </MqttProvider>
+                    </ServerApiProvider>
                   </LogProvider>
                 </FeedbackProvider>
               </PreferencesProvider>

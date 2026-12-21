@@ -1,7 +1,17 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
+import React, {
+  createContext,
+  useContext,
+  useState,
+  useEffect,
+  useCallback,
+  useMemo,
+  useRef,
+} from 'react';
 import {
   DEFAULT_SERVER_API_CONFIG,
+  loadBrokerConfig,
   loadServerApiConfig,
+  readBrokerConfigSync,
   readServerApiConfigSync,
   sanitizeServerApiConfig,
   saveServerApiConfig,
@@ -9,13 +19,21 @@ import {
 } from '../services/appStorage';
 import { ServerApiClient, resolveServerApiBaseUrl } from '../services/serverApiClient';
 import { SECURE_KEYS, isSecureKey, secureGetItem, secureSetItem } from '../services/secureStorage';
-import { useMqtt } from './MqttContext';
+
+/**
+ * Fallback broker host when no dedicated `serverHost` is configured and the
+ * broker storage is empty. Mirrors the SSE-era default used by
+ * `MqttContext.DEFAULT_BROKER_CONFIG.host` (the canonical default lives there
+ * — we only need a sentinel here so `readBrokerConfigSync` returns a real
+ * value on cold start).
+ */
+const BROKER_HOST_FALLBACK = '192.168.137.1';
 
 export interface ServerApiContextValue {
   /** Shared REST client (Bearer auth resolved per request from SecureStore). */
   client: ServerApiClient;
   config: PersistedServerApiConfig;
-  updateServerApiConfig: (patch: Partial<PersistedServerApiConfig>) => void;
+  updateServerApiConfig: (patch: Partial<PersistedServerApiConfig>) => Promise<void>;
   /** Persists a new API token in SecureStore and clears the 401 flag. */
   saveApiToken: (token: string) => Promise<void>;
   /** Explicit "auth required" state surfaced from HTTP 401 cold-join responses. */
@@ -28,16 +46,31 @@ export interface ServerApiContextValue {
 const ServerApiContext = createContext<ServerApiContextValue | null>(null);
 
 export const ServerApiProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { brokerConfig } = useMqtt();
-
   const [config, setConfig] = useState<PersistedServerApiConfig>(() => readServerApiConfigSync());
+  // Latest committed config, read synchronously by updateServerApiConfig so
+  // the persist is initiated OUTSIDE the React state updater (no fire-and-forget
+  // write racing readers like connectInternal's loadServerApiConfig()).
+  const configRef = useRef(config);
+  configRef.current = config;
+
   const [serverAuthRequired, setServerAuthRequired] = useState(false);
+
+  // Broker host fallback (used when serverHost is empty): read directly from
+  // storage instead of via useMqtt() so ServerApiProvider can wrap MqttProvider
+  // — MqttContext now reads it back to call ServerApiContext.reportAuthRequired()
+  // on stream / POST 401s.
+  const [brokerFallbackHost, setBrokerFallbackHost] = useState<string>(() =>
+    readBrokerConfigSync({ host: BROKER_HOST_FALLBACK, clientId: '' }).host
+  );
 
   // Async restore for Native (web hydrates synchronously above)
   useEffect(() => {
     let active = true;
     loadServerApiConfig().then((saved) => {
       if (active) setConfig(saved);
+    });
+    loadBrokerConfig({ host: BROKER_HOST_FALLBACK, clientId: '' }).then((saved) => {
+      if (active) setBrokerFallbackHost(saved.host);
     });
     return () => {
       active = false;
@@ -49,7 +82,7 @@ export const ServerApiProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const client = useMemo(
     () =>
       new ServerApiClient({
-        baseUrl: resolveServerApiBaseUrl(config, brokerConfig.host),
+        baseUrl: resolveServerApiBaseUrl(config, brokerFallbackHost),
         authTokenProvider: async () => {
           if (!isSecureKey(config.authTokenRef)) return null;
           try {
@@ -59,23 +92,37 @@ export const ServerApiProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           }
         },
       }),
-    [config, brokerConfig.host]
+    [config, brokerFallbackHost]
   );
 
-  const updateServerApiConfig = useCallback((patch: Partial<PersistedServerApiConfig>) => {
-    setConfig((prev) => {
-      const merged = sanitizeServerApiConfig({ ...prev, ...patch }, DEFAULT_SERVER_API_CONFIG);
-      void saveServerApiConfig(merged);
-      return merged;
-    });
-  }, []);
+  /**
+   * Merges the patch into the current config, persists it, and resolves only
+   * AFTER the AsyncStorage write completes. Callers that immediately trigger a
+   * re-read of storage (Settings "Save & Connect" → connectInternal →
+   * loadServerApiConfig) must await this so the first connect sees the freshly
+   * saved host/scheme/port instead of the previous session's values.
+   */
+  const updateServerApiConfig = useCallback(
+    (patch: Partial<PersistedServerApiConfig>): Promise<void> => {
+      const merged = sanitizeServerApiConfig(
+        { ...configRef.current, ...patch },
+        DEFAULT_SERVER_API_CONFIG
+      );
+      configRef.current = merged;
+      setConfig(merged);
+      return saveServerApiConfig(merged).then(() => undefined);
+    },
+    []
+  );
 
   const saveApiToken = useCallback(
     async (token: string) => {
       const trimmed = token.trim();
       if (!trimmed) return;
       await secureSetItem(SECURE_KEYS.SERVER_API_TOKEN, trimmed);
-      updateServerApiConfig({ authTokenRef: SECURE_KEYS.SERVER_API_TOKEN });
+      // Await the ref persist so the storage write lands before callers toast
+      // success or trigger a connect that re-reads the config.
+      await updateServerApiConfig({ authTokenRef: SECURE_KEYS.SERVER_API_TOKEN });
       setServerAuthRequired(false);
     },
     [updateServerApiConfig]

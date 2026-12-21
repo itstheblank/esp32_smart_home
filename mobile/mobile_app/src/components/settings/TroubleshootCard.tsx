@@ -1,12 +1,14 @@
 import React from 'react';
 import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import { useMqtt } from '../../context/MqttContext';
+import { useServerApi } from '../../context/ServerApiContext';
 import { useDevice } from '../../context/DeviceContext';
 import { useTheme } from '../../context/ThemeContext';
 import { useI18n } from '../../context/I18nContext';
 import { useFeedback } from '../../context/FeedbackContext';
 import { isStorageDegraded } from '../../services/appStorage';
 import { buildDiagnosticSnapshot, formatDiagnosticJson } from '../../services/diagnostics';
+import { resolveServerApiBaseUrl } from '../../services/serverApiClient';
 import { TOAST_PRIORITY } from '../../services/toastQueue';
 import { radius, spacing } from '@repo/design-tokens';
 
@@ -20,16 +22,14 @@ export const TroubleshootCard: React.FC = () => {
     reconnectCount,
     sessionGen,
   } = useMqtt();
+  const { config: serverApiConfig } = useServerApi();
   const { esp32Online, lightFsm, doorFsm, diagnostics } = useDevice();
   const { theme, isDarkMode } = useTheme();
   const { t } = useI18n();
   const { triggerFeedback, showToast } = useFeedback();
 
   const snapshot = buildDiagnosticSnapshot({
-    brokerHost: brokerConfig.host,
-    brokerPort: brokerConfig.port,
-    brokerPath: brokerConfig.path,
-    useSsl: brokerConfig.useSsl,
+    serverUrl: resolveServerApiBaseUrl(serverApiConfig, brokerConfig.host),
     brokerStatus,
     isNetworkOffline,
     sessionClientId: brokerConfig.clientId,

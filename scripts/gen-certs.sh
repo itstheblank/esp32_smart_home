@@ -11,7 +11,7 @@
 #                            smart-home-server.local, 127.0.0.1, + LAN IP)
 #   broker.key / broker.crt  EMQX broker (SANs broker.smart-home.local,
 #                            broker, smart-home-emqx, localhost, 127.0.0.1,
-#                            + LAN IP) for MQTTS :8883 / WSS :8084
+#                            + LAN IP) for MQTTS :8883
 #   esp32.key / esp32.crt    ESP32 client cert for a later mutual-TLS phase
 #   README.md                which component needs which file
 #
@@ -180,7 +180,7 @@ fi
 
 # 2. Server certificate (browser/mobile HTTPS against the Python server)
 issue_leaf server "smart-home-server.local" "$SERVER_SANS" "serverAuth"
-# 3. Broker certificate (mqtts :8883 / wss :8084)
+# 3. Broker certificate (mqtts :8883)
 issue_leaf broker "broker.smart-home.local" "$BROKER_SANS" "serverAuth"
 # 4. ESP32 client certificate (optional mutual-TLS follow-up)
 issue_leaf esp32 "esp32.smart-home.local" "DNS:esp32.smart-home.local" "clientAuth"
@@ -206,7 +206,7 @@ Regenerate from the repository root:
 | ESP32 firmware | `ca.crt` only                           | `WiFiClientSecure.setCACert()` for mqtts://:8883                      |
 | EMQX broker    | `broker.crt` + `broker.key` + `ca.crt`  | mounted read-only into `/opt/emqx/etc/certs/` (docker-compose.yml)    |
 | Python server  | `server.crt` + `server.key` + `ca.crt`  | HTTPS listener; `ca.crt` also as `MQTT_TLS_CA` for mqtts://           |
-| Mobile app     | `ca.crt` only                           | install as trusted CA for wss://:8084 / https (or use a trusted CA)   |
+| Mobile app     | `ca.crt` only                           | install as trusted CA for https (or use a trusted CA)                 |
 
 ## Distribution rules
 
@@ -224,7 +224,7 @@ The EMQX container runs as the unprivileged user `emqx` (UID/GID 1000), and
 `broker.key` is written `chmod 0600`. The read-only bind mount therefore only
 works if the host file is owned by UID 1000: if your host account has a
 different UID (check with `id -u`), fix it after generating — otherwise the
-broker cannot load its TLS key and the mqtts/wss listeners fail:
+broker cannot load its TLS key and the mqtts listener fails:
 
     sudo chown 1000:1000 certs/broker.key   # or run gen-certs.sh as UID 1000
 README

@@ -9,9 +9,11 @@ Hệ thống IoT điều khiển và giám sát thiết bị trong nhà qua mạ
 ```text
  PIR / RFID / Đèn / Servo                     Web dashboard + Rules engine (server/, HTTPS :8443)
           │                                            ▲
-     ESP32 WT32-ETH01 ── MQTTS 8883 ──► EMQX broker ◄── MQTT over WSS 8084 ── App mobile (mobile/)
-                          smarthome/cmd  ◄── lệnh JSON (app, dashboard, rule)
-                          smarthome/logs ──► log JSON (trạng thái + sự kiện)
+      ESP32 WT32-ETH01 ── MQTTS 8883 ──► EMQX broker ◄── MQTTS 8883 ── Python server (server/)
+                          smarthome/cmd  ◄── lệnh JSON (app, dashboard, rule)      ▲
+                          smarthome/logs ──► log JSON (trạng thái + sự kiện)       │
+                                                            App mobile (mobile/) ◄── SSE + REST qua HTTPS :8443
+                                                            (GET /api/stream, POST /api/cmd)
 ```
 
 Sơ đồ thể hiện hardened defaults (Phase 5, TLS everywhere); profile legacy
@@ -38,7 +40,7 @@ QoS 0, retain `false` cho cả hai. Last Will: log `SYSTEM`/`OFFLINE` trên `sma
 ## Bảo mật (Phase 5)
 
 Từ Phase 5, toàn bộ stack chạy **hardened-by-default**: mọi đường truyền đi qua
-TLS (MQTTS `8883` / WSS `8084` / HTTPS `8443`), broker EMQX bật xác thực + ACL
+TLS (MQTTS `8883` / HTTPS `8443`), broker EMQX bật xác thực + ACL
 theo role (không còn kết nối nặc danh), API yêu cầu `Authorization: Bearer`,
 có rate limit + audit log. Môi trường legacy (1883/8083/5000, anonymous) chỉ
 còn là escape hatch khai báo tường minh cho lớp học.
@@ -58,9 +60,11 @@ docker compose up -d
 
 - Web dashboard: **`https://localhost:8443`** (TLS với CA nội bộ; đăng nhập bằng
   `SERVER_AUTH_TOKEN`).
-- EMQX: MQTTS `8883`, WSS `8084` (app mobile dùng cổng này), dashboard
+- EMQX: MQTTS `8883` (chỉ ESP32 và server kết nối trực tiếp), dashboard
   `http://localhost:18083` (chỉ loopback, `admin` / `public` — đổi ngay sau
   lần đăng nhập đầu).
+- App mobile: SSE + REST qua **HTTPS `:8443`** đến Python server
+  (`GET /api/stream` + `POST /api/cmd`, Bearer `SERVER_AUTH_TOKEN`).
 - Chi tiết đầy đủ: [docs/development.md §6](docs/development.md) và
   [server/README.md](server/README.md).
 
@@ -92,7 +96,7 @@ pnpm install          # pnpm workspace của phần mobile
 pnpm dev:mobile       # = expo start trong mobile/mobile_app/
 ```
 
-Trong app, vào **Cài đặt** để nhập IP broker — mặc định chế độ bảo mật: `wss://`, cổng `8084`, kèm username/password role `mobile` và token server (`SERVER_AUTH_TOKEN`) lưu trong SecureStore. Điện thoại, laptop và ESP32 phải cùng mạng LAN; với CA nội bộ, cài `certs/ca.crt` vào trust store của máy hoặc dùng cert công khai (xem [threat-model R4](docs/security/threat-model.md)).
+Trong app, vào **Cài đặt** để nhập Server URL — mặc định chế độ bảo mật: `https://`, cổng `8443`; app nhận log qua SSE `GET /api/stream` và gửi lệnh qua `POST /api/cmd`, xác thực bằng API token (`SERVER_AUTH_TOKEN`) lưu trong SecureStore (không còn kết nối MQTT/WSS trực tiếp tới broker). Điện thoại, laptop và ESP32 phải cùng mạng LAN; với CA nội bộ, cài `certs/ca.crt` vào trust store của máy hoặc dùng cert công khai (xem [threat-model R4](docs/security/threat-model.md)).
 
 ### 4. Kiểm thử
 

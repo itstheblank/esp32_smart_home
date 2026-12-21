@@ -12,9 +12,8 @@
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 
-/** Stable SecureStore key refs persisted inside AsyncStorage configs (`passwordRef` / `authTokenRef`). */
+/** Stable SecureStore key refs persisted inside AsyncStorage configs (`authTokenRef`). */
 export const SECURE_KEYS = {
-  MQTT_PASSWORD: 'sm_mqtt_password',
   SERVER_API_TOKEN: 'sm_server_api_token',
   /**
    * Phase G (L2): the ONLY PIN credential item — one atomic JSON document
@@ -33,10 +32,27 @@ export const SECURE_KEYS = {
 
 export type SecureKey = (typeof SECURE_KEYS)[keyof typeof SECURE_KEYS];
 
+/**
+ * Keys retired by the WSS→SSE migration (no more per-broker MQTT password).
+ * They are kept ONLY so existing installs can be cleaned up on boot.
+ */
+export const LEGACY_SECURE_KEYS = {
+  MQTT_PASSWORD: 'sm_mqtt_password',
+} as const;
+
+export type LegacySecureKey = (typeof LEGACY_SECURE_KEYS)[keyof typeof LEGACY_SECURE_KEYS];
+
 const SECURE_KEY_SET: ReadonlySet<string> = new Set<string>(Object.values(SECURE_KEYS));
+const LEGACY_SECURE_KEY_SET: ReadonlySet<string> = new Set<string>(
+  Object.values(LEGACY_SECURE_KEYS)
+);
 
 export function isSecureKey(value: unknown): value is SecureKey {
   return typeof value === 'string' && SECURE_KEY_SET.has(value);
+}
+
+export function isLegacySecureKey(value: unknown): value is LegacySecureKey {
+  return typeof value === 'string' && LEGACY_SECURE_KEY_SET.has(value);
 }
 
 const KEYCHAIN_OPTS: SecureStore.SecureStoreOptions = {
@@ -90,4 +106,22 @@ export async function secureDeleteItem(key: SecureKey): Promise<void> {
     return;
   }
   await SecureStore.deleteItemAsync(key, KEYCHAIN_OPTS);
+}
+
+/**
+ * Deletes a retired SecureStore key (e.g. the legacy MQTT password) left over
+ * from pre-SSE installs. Failures are swallowed: a stale leftover credential is
+ * not worth crashing boot over, and the cleanup is retried next launch.
+ */
+export async function secureDeleteLegacyItem(key: LegacySecureKey): Promise<void> {
+  try {
+    if (isWebPlatform()) {
+      warnWebFallbackOnce();
+      getWebStorage()?.removeItem(key);
+      return;
+    }
+    await SecureStore.deleteItemAsync(key, KEYCHAIN_OPTS);
+  } catch {
+    // Best-effort cleanup only.
+  }
 }

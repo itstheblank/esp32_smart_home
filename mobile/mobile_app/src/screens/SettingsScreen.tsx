@@ -20,7 +20,6 @@ import {
   type DoorOpenThresholdSec,
   type SoundVolumeLevel,
 } from '../services/appStorage';
-import { SECURE_KEYS, secureSetItem } from '../services/secureStorage';
 import { parseServerUrlInput, type ServerApiScheme } from '../services/serverApiClient';
 import { TOAST_PRIORITY } from '../services/toastQueue';
 import { AppIcons } from '../components/common/AppIcons';
@@ -58,39 +57,15 @@ export const SettingsScreen: React.FC = () => {
     serverAuthRequired,
   } = useServerApi();
 
-  // Broker form state
-  const [host, setHost] = useState(brokerConfig.host);
-  const [port, setPort] = useState(String(brokerConfig.port));
-  const [path, setPath] = useState(brokerConfig.path);
-  // Phase 5F (Task F2): masked MQTT credentials + SSL toggle. The password field is
-  // write-only — an empty field keeps the SecureStore password untouched.
-  const [username, setUsername] = useState(brokerConfig.username ?? '');
-  const [password, setPassword] = useState('');
-  const [useSsl, setUseSsl] = useState(brokerConfig.useSsl);
-  const hasStoredPassword = Boolean(brokerConfig.passwordRef);
-  // Phase 5F (Task F3): Server REST API endpoint + write-only Bearer token field.
-  const [serverUrl, setServerUrl] = useState(serverApiConfig.serverHost ?? '');
+  // Server form state — one merged "Server connection (SSE)" section
+  const [serverUrl, setServerUrl] = useState(serverApiConfig.serverHost ?? brokerConfig.host);
   const [apiToken, setApiToken] = useState('');
   const hasStoredApiToken = Boolean(serverApiConfig.authTokenRef);
   const [showGuide, setShowGuide] = useState<boolean>(() => !readGuideDismissedSync());
 
   useEffect(() => {
-    setHost(brokerConfig.host);
-    setPort(String(brokerConfig.port));
-    setPath(brokerConfig.path);
-    setUsername(brokerConfig.username ?? '');
-    setUseSsl(brokerConfig.useSsl);
-  }, [
-    brokerConfig.host,
-    brokerConfig.port,
-    brokerConfig.path,
-    brokerConfig.username,
-    brokerConfig.useSsl,
-  ]);
-
-  useEffect(() => {
-    setServerUrl(serverApiConfig.serverHost ?? '');
-  }, [serverApiConfig.serverHost]);
+    setServerUrl(serverApiConfig.serverHost ?? brokerConfig.host);
+  }, [serverApiConfig.serverHost, brokerConfig.host]);
 
   useEffect(() => {
     let active = true;
@@ -150,48 +125,25 @@ export const SettingsScreen: React.FC = () => {
 
   const handleSaveAndConnect = () => {
     triggerFeedback('ui_primary_action');
-    const parsedPort = parseInt(port, 10) || DEFAULT_BROKER_CONFIG.port;
     void (async () => {
-      // Write-only password field: non-empty input replaces the SecureStore secret.
-      // If the SecureStore write fails, the previous passwordRef stays active so the
-      // user still connects with the last known-good credential.
-      let passwordRef = brokerConfig.passwordRef;
-      if (password.length > 0) {
-        try {
-          await secureSetItem(SECURE_KEYS.MQTT_PASSWORD, password);
-          passwordRef = SECURE_KEYS.MQTT_PASSWORD;
-        } catch {
-          passwordRef = brokerConfig.passwordRef;
-        }
-        setPassword('');
-      }
-      const trimmedUsername = username.trim();
-      connect({
-        host: host.trim(),
-        port: parsedPort,
-        path: path.trim(),
-        useSsl,
-        username: trimmedUsername ? trimmedUsername : undefined,
-        passwordRef,
-      });
-    })();
-  };
-
-  const handleDisconnect = () => {
-    triggerFeedback('ui_selection');
-    disconnect();
-  };
-
-  const handleSaveServerApi = () => {
-    triggerFeedback('ui_primary_action');
-    void (async () => {
-      // Paste-friendly: accepts bare host, host:port, or a full URL.
+      // Paste-friendly: accepts bare host, host:port, or a full URL. The same
+      // host drives both the REST/SSE endpoint and the connection target.
       const parsed = parseServerUrlInput(serverUrl);
-      updateServerApiConfig({
-        serverHost: parsed.host || undefined,
+      // Persist BEFORE connecting: connectInternal re-reads loadServerApiConfig()
+      // from AsyncStorage, so awaiting the write guarantees the first connect
+      // (and ServerStreamClient's fixed per-session URL) uses the new endpoint
+      // instead of the previous session's host/scheme/port.
+      await updateServerApiConfig({
+        ...(parsed.host ? { serverHost: parsed.host } : {}),
         ...(parsed.port !== undefined ? { serverPort: parsed.port } : {}),
         ...(parsed.scheme ? { scheme: parsed.scheme } : {}),
       });
+      if (parsed.host) {
+        connect({ host: parsed.host });
+      } else {
+        connect();
+      }
+
       // Write-only token field: non-empty input replaces the SecureStore secret.
       // The "Saved" confirmation fires only AFTER the SecureStore write succeeds;
       // a failed write surfaces an explicit error toast (previous ref stays active).
@@ -225,6 +177,11 @@ export const SettingsScreen: React.FC = () => {
         setApiToken('');
       }
     })();
+  };
+
+  const handleDisconnect = () => {
+    triggerFeedback('ui_selection');
+    disconnect();
   };
 
   const cardSurfaceStyle = {
@@ -267,7 +224,7 @@ export const SettingsScreen: React.FC = () => {
           </Text>
         </View>
 
-        {/* Section 1: EMQX MQTT Broker Configuration */}
+        {/* Section 1: Server connection (SSE) — endpoint + Bearer token */}
         <View style={[styles.sectionCard, cardSurfaceStyle]}>
           <View style={styles.cardHeader}>
             <View style={styles.cardHeaderTitleRow}>
@@ -313,88 +270,66 @@ export const SettingsScreen: React.FC = () => {
             </View>
           </View>
 
+          {serverAuthRequired && (
+            <View
+              style={[
+                styles.authRequiredBanner,
+                {
+                  backgroundColor: isDarkMode
+                    ? 'rgba(239, 68, 68, 0.14)'
+                    : 'rgba(239, 68, 68, 0.08)',
+                  borderColor: 'rgba(239, 68, 68, 0.35)',
+                },
+              ]}
+            >
+              <Text style={[styles.authRequiredTitle, { color: '#EF4444' }]}>
+                {t('cfgAuthRequiredTitle')}
+              </Text>
+              <Text style={[styles.authRequiredDesc, { color: theme.textSecondary }]}>
+                {t('cfgAuthRequiredDesc')}
+              </Text>
+            </View>
+          )}
+
           <View style={styles.formGroup}>
             <Text style={[styles.inputLabel, { color: theme.textSecondary }]}>
               {t('cfgHostLabel')}
             </Text>
             <TextInput
               style={inputStyle}
-              value={host}
-              onChangeText={setHost}
-              placeholder="e.g. 192.168.1.15"
+              value={serverUrl}
+              onChangeText={setServerUrl}
+              placeholder="e.g. 192.168.1.15:5000"
               placeholderTextColor={theme.textMuted}
               autoCapitalize="none"
               autoCorrect={false}
             />
+            <Text style={[styles.inputHint, { color: theme.textMuted }]}>{t('cfgServerHint')}</Text>
           </View>
 
-          <View style={styles.rowForm}>
-            <View style={[styles.formGroup, { flex: 1 }]}>
-              <Text style={[styles.inputLabel, { color: theme.textSecondary }]}>
-                {t('cfgPortLabel')}
-              </Text>
-              <TextInput
-                style={inputStyle}
-                value={port}
-                onChangeText={setPort}
-                keyboardType="numeric"
-                placeholder="8084"
-                placeholderTextColor={theme.textMuted}
-              />
-            </View>
-
-            <View style={[styles.formGroup, { flex: 1 }]}>
-              <Text style={[styles.inputLabel, { color: theme.textSecondary }]}>
-                {t('cfgPathLabel')}
-              </Text>
-              <TextInput
-                style={inputStyle}
-                value={path}
-                onChangeText={setPath}
-                placeholder="/mqtt"
-                placeholderTextColor={theme.textMuted}
-                autoCapitalize="none"
-              />
-            </View>
-          </View>
-
-          {/* Phase 5F (Task F2): WSS toggle — mirrors stored useSsl, applied on Save & Connect */}
-          <SettingToggleRow
-            title={t('cfgSslToggleTitle')}
-            subtitle={t('cfgSslToggleSub')}
-            value={useSsl}
-            onToggle={() => {
+          <SegmentedPillGroup
+            title={t('cfgServerSchemeLabel')}
+            options={[
+              { key: 'http' as ServerApiScheme, label: t('cfgServerSchemeHttp') },
+              { key: 'https' as ServerApiScheme, label: t('cfgServerSchemeHttps') },
+            ]}
+            selected={serverApiConfig.scheme}
+            onSelect={(scheme) => {
               triggerFeedback('ui_selection');
-              setUseSsl((v) => !v);
+              void updateServerApiConfig({ scheme });
             }}
           />
 
-          {/* Phase 5F (Task F2): masked MQTT credentials (EMQX auth) */}
           <View style={styles.formGroup}>
             <Text style={[styles.inputLabel, { color: theme.textSecondary }]}>
-              {t('cfgUsernameLabel')}
+              {t('cfgApiTokenLabel')}
             </Text>
             <TextInput
               style={inputStyle}
-              value={username}
-              onChangeText={setUsername}
-              placeholder="emqx_app_user"
-              placeholderTextColor={theme.textMuted}
-              autoCapitalize="none"
-              autoCorrect={false}
-            />
-          </View>
-
-          <View style={styles.formGroup}>
-            <Text style={[styles.inputLabel, { color: theme.textSecondary }]}>
-              {t('cfgPasswordLabel')}
-            </Text>
-            <TextInput
-              style={inputStyle}
-              value={password}
-              onChangeText={setPassword}
+              value={apiToken}
+              onChangeText={setApiToken}
               secureTextEntry
-              placeholder={hasStoredPassword ? t('cfgPasswordSavedPlaceholder') : ''}
+              placeholder={hasStoredApiToken ? t('cfgApiTokenSavedPlaceholder') : ''}
               placeholderTextColor={theme.textMuted}
               autoCapitalize="none"
               autoCorrect={false}
@@ -445,95 +380,7 @@ export const SettingsScreen: React.FC = () => {
           </View>
         </View>
 
-        {/* Section 2: Server REST API endpoint + Bearer token (Phase 5F — Task F3) */}
-        <View style={[styles.sectionCard, cardSurfaceStyle]}>
-          <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>
-            {t('cfgServerHeader')}
-          </Text>
-
-          {serverAuthRequired && (
-            <View
-              style={[
-                styles.authRequiredBanner,
-                {
-                  backgroundColor: isDarkMode
-                    ? 'rgba(239, 68, 68, 0.14)'
-                    : 'rgba(239, 68, 68, 0.08)',
-                  borderColor: 'rgba(239, 68, 68, 0.35)',
-                },
-              ]}
-            >
-              <Text style={[styles.authRequiredTitle, { color: '#EF4444' }]}>
-                {t('cfgAuthRequiredTitle')}
-              </Text>
-              <Text style={[styles.authRequiredDesc, { color: theme.textSecondary }]}>
-                {t('cfgAuthRequiredDesc')}
-              </Text>
-            </View>
-          )}
-
-          <View style={styles.formGroup}>
-            <Text style={[styles.inputLabel, { color: theme.textSecondary }]}>
-              {t('cfgServerUrlLabel')}
-            </Text>
-            <TextInput
-              style={inputStyle}
-              value={serverUrl}
-              onChangeText={setServerUrl}
-              placeholder={brokerConfig.host}
-              placeholderTextColor={theme.textMuted}
-              autoCapitalize="none"
-              autoCorrect={false}
-            />
-          </View>
-
-          <SegmentedPillGroup
-            title={t('cfgServerSchemeLabel')}
-            options={[
-              { key: 'http' as ServerApiScheme, label: t('cfgServerSchemeHttp') },
-              { key: 'https' as ServerApiScheme, label: t('cfgServerSchemeHttps') },
-            ]}
-            selected={serverApiConfig.scheme}
-            onSelect={(scheme) => {
-              triggerFeedback('ui_selection');
-              updateServerApiConfig({ scheme });
-            }}
-          />
-
-          <View style={styles.formGroup}>
-            <Text style={[styles.inputLabel, { color: theme.textSecondary }]}>
-              {t('cfgApiTokenLabel')}
-            </Text>
-            <TextInput
-              style={inputStyle}
-              value={apiToken}
-              onChangeText={setApiToken}
-              secureTextEntry
-              placeholder={hasStoredApiToken ? t('cfgApiTokenSavedPlaceholder') : ''}
-              placeholderTextColor={theme.textMuted}
-              autoCapitalize="none"
-              autoCorrect={false}
-            />
-          </View>
-
-          <TouchableOpacity
-            style={[
-              styles.secondaryBtn,
-              {
-                backgroundColor: isDarkMode ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)',
-                borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.15)' : 'rgba(0, 0, 0, 0.12)',
-              },
-            ]}
-            onPress={handleSaveServerApi}
-            activeOpacity={0.8}
-          >
-            <Text style={[styles.secondaryBtnText, { color: isDarkMode ? '#FFFFFF' : '#111216' }]}>
-              {t('btnSaveServerApi')}
-            </Text>
-          </TouchableOpacity>
-        </View>
-
-        {/* Section 2b: App Security — PIN + biometric unlock (Phase 5G — Task G2) */}
+        {/* Section 2: App Security — PIN + biometric unlock (Phase 5G — Task G2) */}
         <View style={[styles.sectionCard, cardSurfaceStyle]}>
           <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>
             {t('securityHeader')}
@@ -856,14 +703,15 @@ const styles = StyleSheet.create({
   formGroup: {
     marginBottom: spacing.sm + 2,
   },
-  rowForm: {
-    flexDirection: 'row',
-    gap: spacing.sm,
-  },
   inputLabel: {
     fontSize: 11,
     fontWeight: '600',
     marginBottom: 4,
+  },
+  inputHint: {
+    fontSize: 10,
+    lineHeight: 14,
+    marginTop: 4,
   },
   textInput: {
     borderRadius: radius.md,

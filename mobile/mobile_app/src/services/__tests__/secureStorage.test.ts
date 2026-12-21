@@ -2,12 +2,16 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
+import type { SecureKey } from '../secureStorage';
 import {
   SECURE_KEYS,
+  LEGACY_SECURE_KEYS,
   secureGetItem,
   secureSetItem,
   secureDeleteItem,
+  secureDeleteLegacyItem,
   isSecureKey,
+  isLegacySecureKey,
 } from '../secureStorage';
 import {
   STORAGE_KEYS,
@@ -18,16 +22,13 @@ import {
   saveServerApiConfig,
   loadServerApiConfig,
   migrateSecretsToSecureStorage,
+  migrateLegacyBrokerConfig,
   DEFAULT_SERVER_API_CONFIG,
 } from '../appStorage';
 
 const BASE_BROKER_DEFAULTS = {
   host: '192.168.137.1',
-  port: 8083,
-  path: '/mqtt',
   clientId: 'App_Mobile_test',
-  keepAlive: 30,
-  useSsl: false,
 };
 
 function whenUnlockedThisDeviceOnly(): number {
@@ -52,11 +53,13 @@ describe('SecureStorage adapter (Phase 5F — Task F1)', () => {
     Platform.OS = originalOs;
   });
 
-  it('[Secure][Keys] exposes stable secret key refs for MQTT password and server API token', () => {
-    expect(SECURE_KEYS.MQTT_PASSWORD).toBe('sm_mqtt_password');
+  it('[Secure][Keys] exposes stable secret key refs and reclassifies the retired MQTT password as legacy-only', () => {
     expect(SECURE_KEYS.SERVER_API_TOKEN).toBe('sm_server_api_token');
-    expect(isSecureKey(SECURE_KEYS.MQTT_PASSWORD)).toBe(true);
+    expect(LEGACY_SECURE_KEYS.MQTT_PASSWORD).toBe('sm_mqtt_password');
+    expect(isSecureKey(LEGACY_SECURE_KEYS.MQTT_PASSWORD)).toBe(false);
+    expect(isLegacySecureKey(LEGACY_SECURE_KEYS.MQTT_PASSWORD)).toBe(true);
     expect(isSecureKey('arbitrary_injected_key')).toBe(false);
+    expect(isLegacySecureKey(SECURE_KEYS.SERVER_API_TOKEN)).toBe(false);
     expect(isSecureKey(42)).toBe(false);
   });
 
@@ -71,19 +74,31 @@ describe('SecureStorage adapter (Phase 5F — Task F1)', () => {
     Platform.OS = 'ios';
     const opts = { keychainAccessible: whenUnlockedThisDeviceOnly() };
 
-    await secureSetItem(SECURE_KEYS.MQTT_PASSWORD, 's3cret');
+    await secureSetItem(SECURE_KEYS.SERVER_API_TOKEN, 's3cret');
     expect(SecureStore.setItemAsync).toHaveBeenCalledWith(
-      SECURE_KEYS.MQTT_PASSWORD,
+      SECURE_KEYS.SERVER_API_TOKEN,
       's3cret',
       opts
     );
 
-    expect(await secureGetItem(SECURE_KEYS.MQTT_PASSWORD)).toBe('s3cret');
-    expect(SecureStore.getItemAsync).toHaveBeenCalledWith(SECURE_KEYS.MQTT_PASSWORD, opts);
+    expect(await secureGetItem(SECURE_KEYS.SERVER_API_TOKEN)).toBe('s3cret');
+    expect(SecureStore.getItemAsync).toHaveBeenCalledWith(SECURE_KEYS.SERVER_API_TOKEN, opts);
 
-    await secureDeleteItem(SECURE_KEYS.MQTT_PASSWORD);
-    expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith(SECURE_KEYS.MQTT_PASSWORD, opts);
-    expect(await secureGetItem(SECURE_KEYS.MQTT_PASSWORD)).toBeNull();
+    await secureDeleteItem(SECURE_KEYS.SERVER_API_TOKEN);
+    expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith(SECURE_KEYS.SERVER_API_TOKEN, opts);
+    expect(await secureGetItem(SECURE_KEYS.SERVER_API_TOKEN)).toBeNull();
+  });
+
+  it('[Secure][LegacyCleanup] deletes the retired MQTT password key without throwing on failure', async () => {
+    Platform.OS = 'ios';
+    const opts = { keychainAccessible: whenUnlockedThisDeviceOnly() };
+    await SecureStore.setItemAsync(LEGACY_SECURE_KEYS.MQTT_PASSWORD, 'stale', opts);
+    await secureDeleteLegacyItem(LEGACY_SECURE_KEYS.MQTT_PASSWORD);
+    expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith(
+      LEGACY_SECURE_KEYS.MQTT_PASSWORD,
+      opts
+    );
+    expect(await secureGetItem(LEGACY_SECURE_KEYS.MQTT_PASSWORD as SecureKey)).toBeNull();
   });
 
   it('[Secure][Web] falls back to window.localStorage with an explicit demo-only warning', async () => {
@@ -121,8 +136,8 @@ describe('SecureStorage adapter (Phase 5F — Task F1)', () => {
 
   it('[Secure][Isolation] secrets never land in AsyncStorage plaintext keys during normal adapter use', async () => {
     Platform.OS = 'ios';
-    await secureSetItem(SECURE_KEYS.MQTT_PASSWORD, 'top-secret');
-    expect(await AsyncStorage.getItem(SECURE_KEYS.MQTT_PASSWORD)).toBeNull();
+    await secureSetItem(SECURE_KEYS.SERVER_API_TOKEN, 'top-secret');
+    expect(await AsyncStorage.getItem(SECURE_KEYS.SERVER_API_TOKEN)).toBeNull();
     expect(await AsyncStorage.getItem(STORAGE_KEYS.BROKER_CONFIG)).toBeNull();
   });
 });
@@ -143,8 +158,11 @@ describe('One-time secret migration AsyncStorage → SecureStore (Phase 5F — T
     Platform.OS = originalOs;
   });
 
-  it('[Migration][Broker] moves legacy plaintext broker password into SecureStore, rewrites config with passwordRef, and keeps other fields', async () => {
+  it('[Migration][LegacyBroker] strips retired WSS fields from the broker entry and deletes the legacy MQTT password from SecureStore', async () => {
     Platform.OS = 'ios';
+    await SecureStore.setItemAsync(LEGACY_SECURE_KEYS.MQTT_PASSWORD, 'legacy-plain-pw', {
+      keychainAccessible: whenUnlockedThisDeviceOnly(),
+    });
     await AsyncStorage.setItem(
       STORAGE_KEYS.BROKER_CONFIG,
       JSON.stringify({
@@ -154,77 +172,31 @@ describe('One-time secret migration AsyncStorage → SecureStore (Phase 5F — T
         keepAlive: 30,
         useSsl: true,
         username: 'app_user',
-        password: 'legacy-plain-pw',
+        passwordRef: LEGACY_SECURE_KEYS.MQTT_PASSWORD,
       })
     );
 
-    await migrateSecretsToSecureStorage();
+    await migrateLegacyBrokerConfig();
 
-    expect(await secureGetItem(SECURE_KEYS.MQTT_PASSWORD)).toBe('legacy-plain-pw');
     const raw = JSON.parse((await AsyncStorage.getItem(STORAGE_KEYS.BROKER_CONFIG)) ?? '{}');
-    expect(raw.password).toBeUndefined();
-    expect(raw.passwordRef).toBe(SECURE_KEYS.MQTT_PASSWORD);
-    expect(raw.username).toBe('app_user');
-    expect(raw.host).toBe('192.168.1.15');
-    expect(raw.port).toBe(8084);
-    expect(raw.useSsl).toBe(true);
-  });
-
-  it('[Migration][Idempotent] second run is a no-op: no duplicate SecureStore writes, no plaintext resurrection', async () => {
-    Platform.OS = 'ios';
-    await AsyncStorage.setItem(
-      STORAGE_KEYS.BROKER_CONFIG,
-      JSON.stringify({
-        host: 'h',
-        port: 8084,
-        path: '/mqtt',
-        keepAlive: 30,
-        useSsl: true,
-        password: 'pw1',
-      })
+    expect(raw).toEqual({ host: '192.168.1.15' });
+    expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith(
+      LEGACY_SECURE_KEYS.MQTT_PASSWORD,
+      expect.objectContaining({ keychainAccessible: whenUnlockedThisDeviceOnly() })
     );
-    await migrateSecretsToSecureStorage();
-    const afterFirst = await AsyncStorage.getItem(STORAGE_KEYS.BROKER_CONFIG);
-    const writeCallsAfterFirst = vi.mocked(SecureStore.setItemAsync).mock.calls.length;
-
-    await migrateSecretsToSecureStorage();
-
-    expect(vi.mocked(SecureStore.setItemAsync).mock.calls.length).toBe(writeCallsAfterFirst);
-    expect(await AsyncStorage.getItem(STORAGE_KEYS.BROKER_CONFIG)).toBe(afterFirst);
-    expect(await secureGetItem(SECURE_KEYS.MQTT_PASSWORD)).toBe('pw1');
+    expect(await secureGetItem(LEGACY_SECURE_KEYS.MQTT_PASSWORD as SecureKey)).toBeNull();
   });
 
-  it('[Migration][ResidualPlaintext] strips the plaintext password when password and passwordRef coexist (failed prior AsyncStorage rewrite)', async () => {
+  it('[Migration][LegacyBroker][Idempotent] a clean broker entry is left byte-identical and no legacy key is written', async () => {
     Platform.OS = 'ios';
-    // Simulate a previous boot that wrote SecureStore but crashed BEFORE the
-    // AsyncStorage rewrite: the config carries BOTH plaintext and ref.
-    await secureSetItem(SECURE_KEYS.MQTT_PASSWORD, 'stale-secure-pw');
+    await AsyncStorage.setItem(STORAGE_KEYS.BROKER_CONFIG, JSON.stringify({ host: 'h' }));
+    const before = await AsyncStorage.getItem(STORAGE_KEYS.BROKER_CONFIG);
     const setCallsBefore = vi.mocked(SecureStore.setItemAsync).mock.calls.length;
-    await AsyncStorage.setItem(
-      STORAGE_KEYS.BROKER_CONFIG,
-      JSON.stringify({
-        host: '192.168.1.15',
-        port: 8084,
-        path: '/mqtt',
-        keepAlive: 30,
-        useSsl: true,
-        username: 'app_user',
-        password: 'residual-plain-pw',
-        passwordRef: SECURE_KEYS.MQTT_PASSWORD,
-      })
-    );
 
-    await migrateSecretsToSecureStorage();
+    await migrateLegacyBrokerConfig();
 
-    // SecureStore is re-written idempotently from the residual plaintext
-    expect(vi.mocked(SecureStore.setItemAsync).mock.calls.length).toBe(setCallsBefore + 1);
-    expect(await secureGetItem(SECURE_KEYS.MQTT_PASSWORD)).toBe('residual-plain-pw');
-    // ...and the AsyncStorage entry is rewritten to strip the plaintext field
-    const raw = JSON.parse((await AsyncStorage.getItem(STORAGE_KEYS.BROKER_CONFIG)) ?? '{}');
-    expect(raw.password).toBeUndefined();
-    expect(raw.passwordRef).toBe(SECURE_KEYS.MQTT_PASSWORD);
-    expect(raw.username).toBe('app_user');
-    expect(raw.host).toBe('192.168.1.15');
+    expect(await AsyncStorage.getItem(STORAGE_KEYS.BROKER_CONFIG)).toBe(before);
+    expect(vi.mocked(SecureStore.setItemAsync).mock.calls.length).toBe(setCallsBefore);
   });
 
   it('[Migration][ResidualPlaintext][ServerToken] strips the plaintext authToken when authToken and authTokenRef coexist', async () => {
@@ -267,47 +239,38 @@ describe('One-time secret migration AsyncStorage → SecureStore (Phase 5F — T
   it('[Migration][Noop] leaves storage and SecureStore untouched when no plaintext secrets exist', async () => {
     Platform.OS = 'ios';
     await AsyncStorage.setItem(
-      STORAGE_KEYS.BROKER_CONFIG,
-      JSON.stringify({ host: 'h', port: 8083, path: '/mqtt', keepAlive: 30, useSsl: false })
+      STORAGE_KEYS.SERVER_API_CONFIG,
+      JSON.stringify({ scheme: 'https', serverPort: 5000 })
     );
-    const rawBefore = await AsyncStorage.getItem(STORAGE_KEYS.BROKER_CONFIG);
+    const rawBefore = await AsyncStorage.getItem(STORAGE_KEYS.SERVER_API_CONFIG);
 
     await migrateSecretsToSecureStorage();
 
     expect(vi.mocked(SecureStore.setItemAsync)).not.toHaveBeenCalled();
-    expect(await AsyncStorage.getItem(STORAGE_KEYS.BROKER_CONFIG)).toBe(rawBefore);
+    expect(await AsyncStorage.getItem(STORAGE_KEYS.SERVER_API_CONFIG)).toBe(rawBefore);
   });
 
-  it('[Migration][RoundTrip] saveBrokerConfig persists username/passwordRef but never a plaintext password', async () => {
-    await saveBrokerConfig({
-      ...BASE_BROKER_DEFAULTS,
-      username: 'emqx_user',
-      passwordRef: SECURE_KEYS.MQTT_PASSWORD,
-    });
+  it('[Migration][RoundTrip] saveBrokerConfig persists only the host (no credentials, no port)', async () => {
+    await saveBrokerConfig({ ...BASE_BROKER_DEFAULTS, host: 'srv.local' });
     const raw = JSON.parse((await AsyncStorage.getItem(STORAGE_KEYS.BROKER_CONFIG)) ?? '{}');
-    expect(raw.username).toBe('emqx_user');
-    expect(raw.passwordRef).toBe(SECURE_KEYS.MQTT_PASSWORD);
+    expect(raw).toEqual({ host: 'srv.local' });
     expect('password' in raw).toBe(false);
+    expect('username' in raw).toBe(false);
+    expect('port' in raw).toBe(false);
 
     const loaded = await loadBrokerConfig(BASE_BROKER_DEFAULTS);
-    expect(loaded.username).toBe('emqx_user');
-    expect(loaded.passwordRef).toBe(SECURE_KEYS.MQTT_PASSWORD);
+    expect(loaded.host).toBe('srv.local');
   });
 
-  it('[Migration][Sanitize] sanitizeBrokerConfig keeps valid username/passwordRef and drops invalid shapes', () => {
+  it('[Migration][Sanitize] sanitizeBrokerConfig keeps the host and always uses the caller-provided ephemeral clientId', () => {
     const clean = sanitizeBrokerConfig(
-      { ...BASE_BROKER_DEFAULTS, username: '  u1  ', passwordRef: SECURE_KEYS.MQTT_PASSWORD },
+      { host: '  srv.local  ', port: 8084, clientId: 'ESP32_SmartHome_Core' },
       BASE_BROKER_DEFAULTS
     );
-    expect(clean.username).toBe('u1');
-    expect(clean.passwordRef).toBe(SECURE_KEYS.MQTT_PASSWORD);
+    expect(clean).toEqual({ host: 'srv.local', clientId: BASE_BROKER_DEFAULTS.clientId });
 
-    const bad = sanitizeBrokerConfig(
-      { ...BASE_BROKER_DEFAULTS, username: 42, passwordRef: 'arbitrary_key' },
-      BASE_BROKER_DEFAULTS
-    );
-    expect(bad.username).toBeUndefined();
-    expect(bad.passwordRef).toBeUndefined();
+    const fallback = sanitizeBrokerConfig('garbage', BASE_BROKER_DEFAULTS);
+    expect(fallback).toEqual(BASE_BROKER_DEFAULTS);
   });
 });
 

@@ -1,11 +1,9 @@
-export const RESERVED_MQTT_CLIENT_IDS = new Set<string>([
-  'ESP32_SmartHome_Core',
-  'SmartHome_Web_Service',
-]);
-
-export function isReservedClientId(clientId: string): boolean {
-  return RESERVED_MQTT_CLIENT_IDS.has(clientId.trim());
-}
+/**
+ * Connection lifecycle primitives shared by the server-stream transport:
+ * an ephemeral per-session client identifier for diagnostics and a monotonic
+ * session generation guard that swallows late callbacks from torn-down
+ * connections (the SSE successor of the old zombie-socket guard).
+ */
 
 function defaultRandomHex(length: number): string {
   const bytes = new Uint8Array(Math.ceil(length / 2));
@@ -30,8 +28,9 @@ function defaultRandomHex(length: number): string {
 }
 
 /**
- * Generates an ephemeral per-session / per-tab MQTT clientId (48-bit entropy)
- * so multiple mobile devices or Chrome tabs never collide and kick each other off EMQX.
+ * Generates an ephemeral per-session / per-tab client identifier (48-bit
+ * entropy) used only as a diagnostics session label — multiple mobile devices
+ * or Chrome tabs never share one.
  */
 export function generateEphemeralClientId(
   platformOs: string = 'app',
@@ -44,8 +43,8 @@ export function generateEphemeralClientId(
 
 /**
  * Monotonic session generation guard. Every new connection increments `gen`;
- * any late callback (onSuccess, onFailure, onConnectionLost, onMessageArrived)
- * from an older socket generation is ignored cleanly.
+ * any late callback (status, entry, heartbeat) from an older connection
+ * generation is ignored cleanly.
  */
 export class ConnectionSessionGuard {
   private currentGen = 0;
@@ -66,35 +65,5 @@ export class ConnectionSessionGuard {
 
   isCurrent(gen: number): boolean {
     return gen > 0 && gen === this.currentGen;
-  }
-}
-
-export interface TeardownableMqttClient {
-  onConnectionLost?: ((responseObject: { errorCode: number; errorMessage: string }) => void) | null;
-  onMessageArrived?: ((message: { destinationName: string; payloadString: string }) => void) | null;
-  isConnected: () => boolean;
-  disconnect: () => void;
-}
-
-/**
- * Detaches all event callbacks BEFORE calling `disconnect()` on an older Paho client
- * so zombie sockets can never fire stale `onConnectionLost` or duplicate messages.
- */
-export function safeTeardownPahoClient(client: TeardownableMqttClient | null | undefined): void {
-  if (!client) return;
-
-  try {
-    client.onConnectionLost = () => {};
-    client.onMessageArrived = () => {};
-  } catch {
-    // Ignore read-only handler descriptors
-  }
-
-  try {
-    if (client.isConnected()) {
-      client.disconnect();
-    }
-  } catch {
-    // Socket may already be closing or aborted
   }
 }

@@ -2,23 +2,30 @@ import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ASYNC_CONFIG, type StructuredLogEvent } from '@repo/contracts';
 import type { LanguageCode } from '../constants/translations';
-import { generateEphemeralClientId, isReservedClientId } from './connectionLifecycle';
-import { SECURE_KEYS, isSecureKey, secureSetItem, type SecureKey } from './secureStorage';
+import { generateEphemeralClientId } from './connectionLifecycle';
+import {
+  LEGACY_SECURE_KEYS,
+  SECURE_KEYS,
+  isSecureKey,
+  secureDeleteLegacyItem,
+  secureSetItem,
+  type SecureKey,
+} from './secureStorage';
 
 export type AppTab = 'home' | 'events' | 'settings';
 
-export interface PersistedBrokerConfig {
+/**
+ * SSE-era broker config: the "broker" is now the Smart Home Web Server.
+ * `host` is the server hostname/IP; `clientId` is an ephemeral per-session
+ * diagnostics label (never persisted, never used for server auth).
+ */
+export interface BrokerConfig {
   host: string;
-  port: number;
-  path: string;
   clientId: string;
-  keepAlive: number;
-  useSsl: boolean;
-  /** Non-secret MQTT username (EMQX auth), safe to persist in AsyncStorage. */
-  username?: string;
-  /** Ref to the MQTT password inside SecureStore — the password itself is NEVER here. */
-  passwordRef?: string;
 }
+
+/** Shape stored under STORAGE_KEYS.BROKER_CONFIG (host only; clientId is ephemeral). */
+export type PersistedBrokerConfig = BrokerConfig;
 
 export type ServerApiScheme = 'http' | 'https';
 
@@ -165,39 +172,13 @@ export function sanitizeBrokerConfig(
   const obj = raw as Record<string, unknown>;
   const host =
     typeof obj.host === 'string' && obj.host.trim().length > 0 ? obj.host.trim() : defaults.host;
-  const port =
-    typeof obj.port === 'number' && Number.isInteger(obj.port) && obj.port >= 1 && obj.port <= 65535
-      ? obj.port
-      : defaults.port;
-  const path =
-    typeof obj.path === 'string' && obj.path.trim().length > 0 ? obj.path.trim() : defaults.path;
-  // Ephemeral session clientId: NEVER inherit persisted clientId across tabs/devices
-  // and hard-block reserved hardware/server IDs (ESP32_SmartHome_Core, SmartHome_Web_Service).
-  const safeDefaultClientId =
-    typeof defaults.clientId === 'string' &&
-    defaults.clientId.trim().length > 0 &&
-    !isReservedClientId(defaults.clientId)
+  // Ephemeral session clientId: NEVER inherit a persisted clientId across tabs/devices.
+  const clientId =
+    typeof defaults.clientId === 'string' && defaults.clientId.trim().length > 0
       ? defaults.clientId.trim()
       : generateEphemeralClientId(Platform.OS);
-  const clientId = safeDefaultClientId;
-  const keepAlive =
-    typeof obj.keepAlive === 'number' &&
-    Number.isInteger(obj.keepAlive) &&
-    obj.keepAlive >= 5 &&
-    obj.keepAlive <= 3600
-      ? obj.keepAlive
-      : defaults.keepAlive;
-  const useSsl = typeof obj.useSsl === 'boolean' ? obj.useSsl : defaults.useSsl;
 
-  // Credential refs (Phase 5F): username is non-secret; passwordRef must be one of the
-  // known SECURE_KEYS — arbitrary refs are rejected fail-closed.
-  const username =
-    typeof obj.username === 'string' && obj.username.trim().length > 0
-      ? obj.username.trim()
-      : undefined;
-  const passwordRef = isSecureKey(obj.passwordRef) ? obj.passwordRef : undefined;
-
-  return { host, port, path, clientId, keepAlive, useSsl, username, passwordRef };
+  return { host, clientId };
 }
 
 function isStructuredLogEvent(item: unknown): item is StructuredLogEvent {
@@ -318,21 +299,12 @@ export function readBrokerConfigSync(defaults: PersistedBrokerConfig): Persisted
 }
 
 export function saveBrokerConfig(config: PersistedBrokerConfig): Promise<boolean> {
-  // Intentionally omit `clientId` from persisted storage so multiple tabs or cloned backups
-  // never collide on the same MQTT clientId and kick each other off EMQX.
-  // Phase 5F: only username (non-secret) and the SecureStore `passwordRef` travel here —
-  // the plaintext password must never touch AsyncStorage.
+  // Only the server host travels here. The clientId is ephemeral (regenerated
+  // per session) and the SSE transport needs no port/path/SSL/credentials —
+  // those live in the separate SMARTHOME_SERVER_API_CFG entry.
   const persisted: Record<string, unknown> = {
     host: config.host,
-    port: config.port,
-    path: config.path,
-    keepAlive: config.keepAlive,
-    useSsl: config.useSsl,
   };
-  if (config.username) persisted.username = config.username;
-  if (config.passwordRef && isSecureKey(config.passwordRef)) {
-    persisted.passwordRef = config.passwordRef;
-  }
   return safeSetItem(STORAGE_KEYS.BROKER_CONFIG, JSON.stringify(persisted));
 }
 
@@ -567,26 +539,50 @@ export function saveServerApiConfig(config: PersistedServerApiConfig): Promise<b
 // ---------------------------------------------------------------------------
 
 /**
- * Migrates legacy plaintext secrets (`MQTT_BROKER_CONFIG.password`,
- * `SMARTHOME_SERVER_API_CFG.authToken`) into SecureStore and rewrites the
- * AsyncStorage entries to hold only refs. Idempotent: entries without plaintext
- * secrets are left byte-identical, so running it on every boot is safe.
- * AsyncStorage is only rewritten AFTER the SecureStore write succeeds, so a
- * failed migration never loses the secret.
+ * Migrates legacy plaintext secrets (`SMARTHOME_SERVER_API_CFG.authToken`) into
+ * SecureStore and rewrites the AsyncStorage entry to hold only the ref.
+ * Idempotent: entries without plaintext secrets are left byte-identical, so
+ * running it on every boot is safe. AsyncStorage is only rewritten AFTER the
+ * SecureStore write succeeds, so a failed migration never loses the secret.
  */
 export async function migrateSecretsToSecureStorage(): Promise<void> {
-  await migratePlaintextSecret(
-    STORAGE_KEYS.BROKER_CONFIG,
-    'password',
-    'passwordRef',
-    SECURE_KEYS.MQTT_PASSWORD
-  );
   await migratePlaintextSecret(
     STORAGE_KEYS.SERVER_API_CONFIG,
     'authToken',
     'authTokenRef',
     SECURE_KEYS.SERVER_API_TOKEN
   );
+}
+
+/**
+ * One-time cleanup for pre-SSE installs: strips the retired WSS broker fields
+ * (`port`, `path`, `keepAlive`, `useSsl`, `username`, `passwordRef`) from the
+ * persisted broker entry and deletes the retired MQTT password from SecureStore.
+ * Idempotent: already-clean entries are left byte-identical.
+ */
+export async function migrateLegacyBrokerConfig(): Promise<void> {
+  const raw = await safeGetItem(STORAGE_KEYS.BROKER_CONFIG);
+  if (raw) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = null;
+    }
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const obj = parsed as Record<string, unknown>;
+      const legacyFields = ['port', 'path', 'keepAlive', 'useSsl', 'username', 'passwordRef'];
+      const hasLegacy = legacyFields.some((field) => field in obj);
+      if (hasLegacy) {
+        const stripped: Record<string, unknown> = {};
+        if (typeof obj.host === 'string' && obj.host.trim().length > 0) {
+          stripped.host = obj.host.trim();
+        }
+        await safeSetItem(STORAGE_KEYS.BROKER_CONFIG, JSON.stringify(stripped));
+      }
+    }
+  }
+  await secureDeleteLegacyItem(LEGACY_SECURE_KEYS.MQTT_PASSWORD);
 }
 
 /**

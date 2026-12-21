@@ -27,7 +27,7 @@ Four layers, each independently testable:
 
 1. **Firmware (ESP32, C/C++)** — MQTT client (QoS 0, retain false), pin contract, non-blocking `millis()` loop, RFID replay guard, boot brownout-safe power.
 2. **Broker & Backend (Python stdlib)** — EMQX (8883 TLS, non-superuser roles, ACL `smarthome/#`); `http.server` + `ssl` API (8443 HTTPS, Bearer auth, SSE live telemetry, SQLite WAL events + audit); rules engine (`command|notify|webhook`, SSRF DNS-pinned webhook).
-3. **Mobile (Expo SDK 58, React Native)** — WSS 8084, bilingual vi/en, SecureStore tokens, PIN/biometric unlock, cold-join hydrator, watchdog rollback.
+3. **Mobile (Expo SDK 58, React Native)** — SSE `GET /api/stream` + REST `POST /api/cmd` over HTTPS :8443, bilingual vi/en, SecureStore tokens, PIN/biometric unlock, cold-join hydrator, watchdog rollback.
 4. **Ops & CI** — five security gates (gitleaks, pip-audit, pnpm audit, trivy, CodeQL); scripted monitors; contract drift tests.
 
 Hops: firmware ⇄ broker over **MQTT over TLS**; mobile ⇄ backend over **SSE / REST**. All state transitions and payloads are pinned by written contracts under `docs/contracts/` (MQTT, rule schema, pin map), and contract-drift tests fail the build if code and docs diverge.
@@ -52,11 +52,11 @@ The backend is deliberately **Python standard library only** (`http.server` + `s
 
 ![PLACEHOLDER — replace with a screenshot of the mobile app](images/mobile-app.png)
 
-Built on Expo SDK 58 (React Native): bilingual vi/en UI, TLS WebSockets on port 8084, tokens in `SecureStore`, PIN/biometric unlock (`expo-local-authentication`), a cold-join hydrator that restores state after connectivity gaps, and a watchdog that rolls back bad releases.
+Built on Expo SDK 58 (React Native): bilingual vi/en UI, SSE telemetry and REST commands over HTTPS on port 8443 (`GET /api/stream` + `POST /api/cmd` via the Python server — no direct broker connection), tokens in `SecureStore`, PIN/biometric unlock (`expo-local-authentication`), a cold-join hydrator that restores state after connectivity gaps, and a watchdog that rolls back bad releases.
 
 ## 7. Security Hardening
 
-Layered controls, each mapped to a threat-model row: TLS everywhere (8883, 8084, 8443); Bearer auth plus rate limiting; secret hygiene via gitleaks; dependency and image scanning via pip-audit, pnpm audit, and trivy; CodeQL static analysis; EMQX ACL lockdown. OTA is **off by default**: a build flag (`ENABLE_OTA`) plus a fail-closed password gate. Signed OTA images are a documented future enhancement, not a current claim.
+Layered controls, each mapped to a threat-model row: TLS everywhere (8883, 8443); Bearer auth plus rate limiting; secret hygiene via gitleaks; dependency and image scanning via pip-audit, pnpm audit, and trivy; CodeQL static analysis; EMQX ACL lockdown. OTA is **off by default**: a build flag (`ENABLE_OTA`) plus a fail-closed password gate. Signed OTA images are a documented future enhancement, not a current claim.
 
 ## 8. Verification and Honest Status
 

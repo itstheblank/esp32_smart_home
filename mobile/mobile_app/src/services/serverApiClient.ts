@@ -3,7 +3,9 @@
  * (`https://<brokerHost>:5000` by default; scheme configurable in Settings).
  *
  * Endpoints (server/controllers/api_controller.py):
+ *   GET    /api/stream            → SSE frames of ServerLogEntry (ServerStreamClient)
  *   GET    /api/logs              → ServerLogEntry[]
+ *   POST   /api/cmd               → { status }  (device command dispatch)
  *   POST   /api/clear             → { status }
  *   GET    /api/stats/energy      → EnergyStats
  *   GET    /api/rules             → RuleRecord[]
@@ -16,7 +18,7 @@
  *   PUT    /api/rfid/:uid         → { status, card }
  *   DELETE /api/rfid/:uid         → { status }
  *
- * Pure TypeScript (no React/MQTT imports) so it is unit-testable in Vitest.
+ * Pure TypeScript (no React/transport imports) so it is unit-testable in Vitest.
  */
 import { RfidCardView } from '@repo/contracts';
 
@@ -255,6 +257,22 @@ export interface ServerApiEndpointConfig {
   serverHost?: string;
 }
 
+/** Command body for `POST /api/cmd` (server `validate_command_payload` contract). */
+export interface ServerCommandPayload {
+  device: string;
+  id: number;
+  action: string;
+  data?: Record<string, unknown>;
+}
+
+/**
+ * Builds the incremental stream endpoint URL (`GET /api/stream`) from the
+ * resolved REST base URL. Trailing slashes are tolerated.
+ */
+export function buildStreamUrl(baseUrl: string): string {
+  return `${baseUrl.replace(/\/+$/, '')}/api/stream`;
+}
+
 /**
  * Phase 5F: resolves the REST base URL from stored server API config, falling
  * back to the MQTT broker host when no dedicated server host is configured.
@@ -311,6 +329,14 @@ export class ServerApiClient {
       return trimmed ? trimmed : null;
     }
     return this.authToken || null;
+  }
+
+  /**
+   * Resolves the current Bearer token for non-fetch transports (the SSE stream
+   * client reads it once per connect attempt). Null when unauthenticated.
+   */
+  async getToken(): Promise<string | null> {
+    return this.resolveAuthToken();
   }
 
   private async request<TResponse>(
@@ -399,6 +425,31 @@ export class ServerApiClient {
 
   async clearServerLogs(): Promise<ServerStatusResponse> {
     return this.request<ServerStatusResponse>('/api/clear', { method: 'POST' });
+  }
+
+  // ------------------------------------------------------------------
+  // Command dispatch (POST /api/cmd)
+  // ------------------------------------------------------------------
+
+  /**
+   * Publishes one device command through the server (the server relays it to
+   * `smarthome/cmd` over MQTT). HTTP errors map cleanly onto `ServerApiError`:
+   *   200 → { status: 'ok' }
+   *   400 → payload validation (message from `validate_command_payload`)
+   *   401 → hardened auth rejected the Bearer token
+   *   429 → command rate limit hit
+   *   503 → MQTT broker not connected on the server side
+   */
+  async sendCommand(command: ServerCommandPayload): Promise<ServerStatusResponse> {
+    return this.request<ServerStatusResponse>('/api/cmd', {
+      method: 'POST',
+      body: {
+        device: command.device,
+        id: command.id,
+        action: command.action,
+        data: command.data ?? {},
+      },
+    });
   }
 
   // ------------------------------------------------------------------

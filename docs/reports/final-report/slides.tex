@@ -215,22 +215,17 @@
     \node[hoplab] at (3.62,1.80) {GPIO / SPI};
 
     % ---------- gateway <-> broker
-    \draw[conn] (6.30,0.90) -- (7.65,0.90);
-    \node[hoplab] at (6.975,1.28) {MQTTS :8883};
+    \draw[conn] (6.30,0.00) -- (7.65,0.00);
+    \node[hoplab] at (6.975,0.38) {MQTTS :8883};
 
     % ---------- inside server
     \draw[conn] (9.05,0.55) -- (9.05,-0.10);
     \node[hoplab, anchor=west] at (9.17,0.22) {MQTTS};
 
-    % ---------- server <-> web
-    \draw[conn] (10.45,-0.45) -- (11.80,-0.45);
-    \node[hoplab] at (11.125,-0.78) {HTTPS :8443};
-    \node[font=\tiny, text=AccentRed] at (11.125,-1.08) {Bearer + SSE};
-
-    % ---------- mobile <-> server (SSE/REST relay)
-    \draw[conn] (11.80,0.90) -- (10.45,-0.10);
-    \node[hoplab] at (11.125,0.62) {HTTPS :8443};
-    \node[font=\tiny, text=AccentRed] at (11.125,0.32) {SSE + Bearer};
+    % ---------- server layer <-> application layer
+    \draw[conn] (10.45,0.00) -- (11.80,0.00);
+    \node[hoplab] at (11.125,0.38) {HTTPS :8443};
+    \node[font=\tiny, text=AccentRed] at (11.125,-0.28) {Bearer + SSE};
   \end{tikzpicture}%
   }
 \end{frame}

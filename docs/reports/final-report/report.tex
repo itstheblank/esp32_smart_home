@@ -79,7 +79,7 @@ Four layers, each independently testable:
 \node[layer,below=11mm of fw] (mid) {\textbf{Broker \& Backend (Python stdlib)} --- EMQX (8883 TLS, non-superuser roles, ACL \texttt{smarthome/\#});
   \texttt{http.server} + \texttt{ssl} API (8443 HTTPS, Bearer auth, SSE live telemetry, SQLite WAL events + audit);
   rules engine (\texttt{command|notify|webhook}, SSRF DNS-pinned webhook)};
-\node[layer,below=11mm of mid] (mob) {\textbf{Mobile (Expo SDK 58, React Native)} --- WSS 8084, bilingual vi/en,
+\node[layer,below=11mm of mid] (mob) {\textbf{Mobile (Expo SDK 58, React Native)} --- SSE + REST over HTTPS :8443, bilingual vi/en,
   SecureStore tokens, PIN/biometric unlock, cold-join hydrator, watchdog rollback};
 \node[layer,below=11mm of mob] (ops) {\textbf{Ops \& CI} --- five security gates (gitleaks, pip-audit,
   pnpm audit, trivy, CodeQL); scripted monitors; contract drift tests};
@@ -140,14 +140,16 @@ with on/off controls. EMQX runs non-superuser roles with an ACL locked to
 \includegraphics[width=0.45\linewidth]{images/mobile-app.png}
 \caption{PLACEHOLDER --- replace with a screenshot of the mobile app.}
 \end{figure}
-Built on Expo SDK 58 (React Native): bilingual vi/en UI, TLS WebSockets on
-port 8084, tokens in \texttt{SecureStore}, PIN/biometric unlock
+Built on Expo SDK 58 (React Native): bilingual vi/en UI, SSE telemetry and
+REST commands over HTTPS on port 8443 (\texttt{GET /api/stream} + \texttt{POST /api/cmd} via
+the Python server --- no direct broker connection), tokens in
+\texttt{SecureStore}, PIN/biometric unlock
 (\texttt{expo-local-authentication}), a cold-join hydrator that restores state
 after connectivity gaps, and a watchdog that rolls back bad releases.
 
 \section{Security Hardening}
 Layered controls, each mapped to a threat-model row: TLS everywhere (8883,
-8084, 8443); Bearer auth plus rate limiting; secret hygiene via gitleaks;
+8443); Bearer auth plus rate limiting; secret hygiene via gitleaks;
 dependency and image scanning via pip-audit, pnpm audit, and trivy; CodeQL
 static analysis; EMQX ACL lockdown. OTA is \textbf{off by default}: a build
 flag (\texttt{ENABLE\_OTA}) plus a fail-closed password gate. Signed OTA

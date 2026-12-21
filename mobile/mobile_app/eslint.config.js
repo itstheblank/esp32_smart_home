@@ -47,10 +47,9 @@ module.exports = [
       },
     },
   },
-  // Architecture guardrail: UI/application layers must not import the MQTT
-  // client directly — they go through context/hooks/services instead.
-  // The single owner of the broker connection (src/context/MqttContext.tsx)
-  // is explicitly allowed below.
+  // Architecture guardrail: UI/application layers must not talk to the secure
+  // secret store directly — they go through secureStorage.ts / ServerApiContext.
+  // secureStorage.ts is the single owner; __tests__ may import the bridge to mock it.
   {
     files: ['src/**/*.{ts,tsx,js,jsx}'],
     rules: {
@@ -59,9 +58,9 @@ module.exports = [
         {
           patterns: [
             {
-              group: ['paho-mqtt', 'paho-mqtt/*'],
+              group: ['expo-secure-store'],
               message:
-                'LỖI VI PHẠM KIẾN TRÚC: Không được gọi trực tiếp client MQTT (paho-mqtt) — hãy đi qua MqttContext / useMqttCommand.',
+                'LỖI VI PHẠM KIẾN TRÚC: Không được gọi trực tiếp expo-secure-store — hãy đi qua secureStorage.ts / ServerApiContext.',
             },
           ],
         },
@@ -69,9 +68,8 @@ module.exports = [
     },
   },
   {
-    files: ['src/context/MqttContext.tsx'],
+    files: ['src/services/secureStorage.ts', 'src/**/__tests__/**'],
     rules: {
-      // MqttContext is the single owner of the broker connection.
       'no-restricted-imports': 'off',
     },
   },

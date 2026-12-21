@@ -9,7 +9,7 @@
 #   with zero authentication.
 #
 # EMQX_AUTH_ENABLED=true (case-insensitive):
-#   - requires the three per-role passwords to be configured (fail fast);
+#   - requires the per-role passwords (esp32, server) to be configured (fail fast);
 #   - forces the hardened security profile (unless the operator explicitly
 #     picked a non-legacy profile at runtime) and denies every topic that no
 #     ACL rule explicitly allows (EMQX_AUTHORIZATION__NO_MATCH=deny);
@@ -21,8 +21,8 @@
 # EMQX_TLS_ENABLED=true (case-insensitive) with certificates mounted into
 # /opt/emqx/etc/certs/ (see scripts/gen-certs.sh):
 #   - generates /opt/emqx/etc/emqx-tls.hocon with an MQTTS listener on
-#     0.0.0.0:8883 and a WSS listener on 0.0.0.0:8084, both presenting the
-#     broker certificate. Client certificates stay OPTIONAL in Phase 5A
+#     0.0.0.0:8883 presenting the broker certificate. Client certificates
+#     stay OPTIONAL in Phase 5A
 #     (verify_peer + fail_if_no_peer_cert=false): certs are validated when
 #     presented but anonymous/username-only clients still connect. Mutual TLS
 #     can be made mandatory in a later phase by flipping that one flag.
@@ -136,10 +136,9 @@ if [ "$AUTH_ENABLED" = "true" ]; then
 
     # Fail fast with a clear message when auth is requested without secrets.
     if [ -z "${EMQX_ESP32_PASSWORD:-}" ] \
-        || [ -z "${EMQX_SERVER_PASSWORD:-}" ] \
-        || [ -z "${EMQX_MOBILE_PASSWORD:-}" ]; then
+        || [ -z "${EMQX_SERVER_PASSWORD:-}" ]; then
         echo "[smart-home-emqx] ERROR: EMQX_AUTH_ENABLED=true requires non-empty" >&2
-        echo "[smart-home-emqx] ERROR: EMQX_ESP32_PASSWORD, EMQX_SERVER_PASSWORD and EMQX_MOBILE_PASSWORD." >&2
+        echo "[smart-home-emqx] ERROR: EMQX_ESP32_PASSWORD and EMQX_SERVER_PASSWORD." >&2
         exit 1
     fi
 
@@ -153,7 +152,6 @@ if [ "$AUTH_ENABLED" = "true" ]; then
         # ACL already grants `server` full `smarthome/#` and a superuser would
         # bypass ACL evaluation entirely (E8).
         bootstrap_line "server" "$EMQX_SERVER_PASSWORD" "false"
-        bootstrap_line "mobile" "$EMQX_MOBILE_PASSWORD" "false"
     } > "$BOOTSTRAP_CSV"
 
     cat > "$AUTH_HOCON" <<EOF
@@ -188,7 +186,7 @@ EOF
         chown emqx:emqx "$BOOTSTRAP_CSV" "$AUTH_HOCON" 2>/dev/null || true
     fi
 
-    log "MQTT authentication ENABLED (users: esp32, server, mobile; only hashed secrets on disk)."
+    log "MQTT authentication ENABLED (users: esp32, server; only hashed secrets on disk)."
 else
     # Toggle-off hygiene: an auth-enabled -> disabled switch on an existing
     # container must not leave the authenticator (or its hashed bootstrap
@@ -198,8 +196,8 @@ else
 fi
 
 # -----------------------------------------------------------------------------
-# TLS listeners (Phase 5A — Task A2): MQTTS on 0.0.0.0:8883 and WSS on
-# 0.0.0.0:8084, driven by EMQX_TLS_ENABLED + mounted certificate files.
+# TLS listener (Phase 5A — Task A2): MQTTS on 0.0.0.0:8883, driven by
+# EMQX_TLS_ENABLED + mounted certificate files.
 # -----------------------------------------------------------------------------
 TLS_ENABLED="$(echo "${EMQX_TLS_ENABLED:-false}" | tr '[:upper:]' '[:lower:]')"
 
@@ -213,17 +211,6 @@ if [ "$TLS_ENABLED" = "true" ]; then
 ## when mutual TLS becomes mandatory in a later phase.
 listeners.ssl.default {
   bind = "0.0.0.0:8883"
-  ssl_options {
-    cacertfile = "$CERTS_DIR/ca.crt"
-    certfile = "$CERTS_DIR/broker.crt"
-    keyfile = "$CERTS_DIR/broker.key"
-    verify = verify_peer
-    fail_if_no_peer_cert = false
-  }
-}
-
-listeners.wss.default {
-  bind = "0.0.0.0:8084"
   ssl_options {
     cacertfile = "$CERTS_DIR/ca.crt"
     certfile = "$CERTS_DIR/broker.crt"
@@ -248,7 +235,7 @@ EOF
             chown emqx:emqx "$TLS_HOCON" 2>/dev/null || true
         fi
 
-        log "TLS listeners ENABLED (mqtts://0.0.0.0:8883, wss://0.0.0.0:8084; client certs optional)."
+        log "TLS listener ENABLED (mqtts://0.0.0.0:8883; client certs optional)."
     else
         # Fail-soft must also mean state-clean: stale listeners from a
         # previous enabled run would reference the (now missing) cert files.

@@ -32,11 +32,7 @@ import {
 
 const DEFAULT_BROKER = {
   host: '192.168.137.1',
-  port: 8083,
-  path: '/mqtt',
   clientId: 'App_Mobile_test',
-  keepAlive: 30,
-  useSsl: false,
 };
 
 const makeLog = (index: number): StructuredLogEvent => ({
@@ -91,28 +87,27 @@ describe('AppStorage Production Persistence & Fail-Closed Hydration', () => {
     expect(await loadCachedLogs()).toEqual([]);
   });
 
-  it('[Storage][Broker] persists valid broker config and sanitizes out-of-range port/host on hydration', async () => {
-    const custom = { ...DEFAULT_BROKER, host: '192.168.1.50', port: 9001, path: '/ws' };
+  it('[Storage][Broker] persists the server host and falls back to defaults on invalid host shapes', async () => {
+    const custom = { ...DEFAULT_BROKER, host: '192.168.1.50' };
     await saveBrokerConfig(custom);
     expect(await loadBrokerConfig(DEFAULT_BROKER)).toEqual(custom);
 
-    // Corrupted partial config with invalid port & empty host falls back to safe defaults
+    // Legacy WSS-era fields are ignored by the sanitizer (migrateLegacyBrokerConfig strips them)
     await AsyncStorage.setItem(
       STORAGE_KEYS.BROKER_CONFIG,
       JSON.stringify({ host: '   ', port: 99999, keepAlive: -5, path: '/ok' })
     );
     const hydrated = await loadBrokerConfig(DEFAULT_BROKER);
     expect(hydrated.host).toBe(DEFAULT_BROKER.host);
-    expect(hydrated.port).toBe(DEFAULT_BROKER.port);
-    expect(hydrated.keepAlive).toBe(DEFAULT_BROKER.keepAlive);
-    expect(hydrated.path).toBe('/ok');
+    expect(hydrated).toEqual({ host: DEFAULT_BROKER.host, clientId: DEFAULT_BROKER.clientId });
   });
 
-  it('[Storage][MultiUserClientId] never shares persisted clientId across tabs/sessions and rejects reserved ESP32 clientId', async () => {
+  it('[Storage][MultiUserClientId] never shares persisted clientId across tabs/sessions', async () => {
     // Tab 1 saves broker config
     await saveBrokerConfig({ ...DEFAULT_BROKER, host: '127.0.0.1', clientId: 'App_Mobile_tab1' });
     const rawSaved = JSON.parse((await AsyncStorage.getItem(STORAGE_KEYS.BROKER_CONFIG)) ?? '{}');
     expect(rawSaved.clientId).toBeUndefined();
+    expect(rawSaved.port).toBeUndefined();
 
     // Even if legacy storage contains an old clientId or reserved ESP32 ID, Tab 2 uses its own ephemeral clientId
     await AsyncStorage.setItem(

@@ -18,9 +18,8 @@ services:
       # never hardcode production secrets in git — set them in a .env file).
       - EMQX_ESP32_PASSWORD=${EMQX_ESP32_PASSWORD:-}
       - EMQX_SERVER_PASSWORD=${EMQX_SERVER_PASSWORD:-}
-      - EMQX_MOBILE_PASSWORD=${EMQX_MOBILE_PASSWORD:-}
-      # Phase 5A Task A2 introduced the TLS listeners (8883 mqtts / 8084 wss);
-      # Phase E1 Task E1 flips them ON by default so the server container can
+      # Phase 5A Task A2 introduced the MQTTS listener (8883); Phase E1 Task E1
+      # flips it ON by default so the server container can
       # speak mqtts://:8883 with its mounted CA (see MQTT_TLS_CA below). The
       # legacy classroom stack opts out explicitly via .env.
       - EMQX_TLS_ENABLED=${EMQX_TLS_ENABLED:-true}
@@ -28,7 +27,6 @@ services:
       - "1883:1883"               # MQTT TCP for ESP32, Android App, MQTTX
       - "8083:8083"               # MQTT WebSocket for Mobile App / Prototype
       - "8883:8883"               # MQTT over TLS (EMQX_TLS_ENABLED=true + certs/)
-      - "8084:8084"               # MQTT over WebSocket Secure (WSS)
       - "127.0.0.1:18083:18083"   # EMQX Dashboard (access via http://localhost:18083)
     volumes:
       - smart-home-emqx-data:/opt/emqx/data

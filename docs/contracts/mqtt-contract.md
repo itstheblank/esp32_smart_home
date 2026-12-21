@@ -162,14 +162,14 @@ The `data` object provides structured context when an event requires extra param
 
 ---
 
-## 4. Mobile app integration (checkpoint 1)
+## 4. Mobile app integration (checkpoint 1 + WSS→SSE migration)
 
-The mobile app (`mobile/mobile_app/`) talks to the ESP32 only through this contract:
+The mobile app (`mobile/mobile_app/`) talks to the ESP32 only through this contract — relayed by the Python server:
 
-| Direction | Topic | App code |
+| Direction | Topic | Path from the app |
 |---|---|---|
-| App → ESP32 | `smarthome/cmd` | `useMqttCommand` → `buildCommandPayload()` in `mobile/mobile_app/src/services/mqttLogAdapter.ts` |
-| ESP32 → App | `smarthome/logs` | `DeviceContext` → `parseLogPayload()` + `mapLogToActions()` |
+| App → ESP32 | `smarthome/cmd` | `useMqttCommand` → `buildCommandPayload()` in `mobile/mobile_app/src/services/mqttLogAdapter.ts` → **`POST /api/cmd`** (REST, Bearer) → server validates and publishes to `smarthome/cmd` |
+| ESP32 → App | `smarthome/logs` | **SSE `GET /api/stream`** (`ServerStreamClient` + `SseFrameParser`) → `DeviceContext` → `parseLogPayload()` + `mapLogToActions()` |
 
 Mapping rules used by the app:
 - `SYSTEM` `ONLINE` / `OFFLINE` (LWT) → ESP32 online flag. Because `ONLINE` is not retained, any `LIGHT`/`DOOR`/`MOTION_SENSOR`/`RFID_READER` log also marks the ESP32 online.
@@ -178,7 +178,7 @@ Mapping rules used by the app:
 - `MOTION_SENSOR` `MOTION_DETECTED`/`MOTION_CLEAR` → motion `DETECTED`/`CLEAR`.
 - `RFID_READER` `RFID_TAG_DETECTED` → access event with `uid = data.tagId` (`2..16` hex chars uppercase, matching `tagLen` bytes if provided), reading `data.result` (`"GRANTED"` or `"DENIED"`) when present and falling back to `"GRANTED"` if `success` else `"DENIED"`.
 - Validation SSOT in mobile monorepo: `@repo/validators` (`mobile/packages/validators/src/mqtt.validator.ts`), consumed by `mqttLogAdapter.ts`.
-- The app connects over MQTT WebSocket (`ws://<broker>:8083/mqtt`), exposed by `docker-compose.yml`.
+- **Transport (post WSS→SSE migration):** the app no longer connects to EMQX directly (the former `ws://<broker>:8083/mqtt` / `wss://:8084` paths are retired). It consumes both topics through the Python server's HTTPS relay — **SSE `GET /api/stream`** (telemetry) + **REST `POST /api/cmd`** (commands) with `Authorization: Bearer` — on the server's TLS listener (**`:8443`** in the docker hardened default); the server is the only component besides the ESP32 that speaks MQTTS `:8883` to the broker.
 
 Machine-readable summary for tests/CI: `docs/contracts/mqtt-contract.json` (version `2.0.0`).
 

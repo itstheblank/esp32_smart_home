@@ -34,11 +34,11 @@ function TestWrapper({
           <PreferencesProvider>
             <FeedbackProvider>
               <LogProvider>
-                <MqttProvider>
-                  <ServerApiProvider>
+                <ServerApiProvider>
+                  <MqttProvider>
                     <DeviceProvider>{children}</DeviceProvider>
-                  </ServerApiProvider>
-                </MqttProvider>
+                  </MqttProvider>
+                </ServerApiProvider>
               </LogProvider>
             </FeedbackProvider>
           </PreferencesProvider>
@@ -165,7 +165,7 @@ describe('Screen Definitions & Full App Render Verification', () => {
       </TestWrapper>
     );
     expect(html).toContain('Cài Đặt Hệ Thống');
-    expect(html).toContain('Cấu Hình MQTT Broker EMQX');
+    expect(html).toContain('Kết Nối Máy Chủ (SSE)');
     // Previously missing 3 notification switches + configurable 30s/60s/120s threshold + test button
     expect(html).toContain('Thông báo Xác nhận An toàn');
     expect(html).toContain('Thông báo Kết Nối Broker MQTT');
@@ -184,15 +184,12 @@ describe('Screen Definitions & Full App Render Verification', () => {
     expect(html).toContain('Chẩn Đoán &amp; Khắc Phục Sự Cố');
     expect(html).toContain('Phiên Client ID');
     expect(html).toContain('Sao chép JSON chẩn đoán');
-    // Phase 5F (Task F2): masked MQTT credentials + SSL/WSS toggle in broker card
-    expect(html).toContain('Tên người dùng MQTT');
-    expect(html).toContain('Mật khẩu MQTT');
-    expect(html).toContain('Mã hóa SSL/WSS');
-    // Phase 5F (Task F3): Server REST API section with masked token field
-    expect(html).toContain('Máy Chủ REST API');
-    expect(html).toContain('URL / IP Máy chủ API');
+    // Merged SSE connection section: endpoint URL + scheme pills + masked token + Save & Connect
+    expect(html).toContain('Địa chỉ IP / Host Máy chủ');
+    expect(html).toContain('Nhập URL đầy đủ');
+    expect(html).toContain('Giao thức:');
     expect(html).toContain('API Token (Bearer)');
-    expect(html).toContain('Lưu Cấu Hình API');
+    expect(html).toContain('Lưu &amp; Kết Nối');
   });
 
   it('AppErrorBoundary captures render errors via getDerivedStateFromError and renders bilingual recovery UI', async () => {

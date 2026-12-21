@@ -10,10 +10,8 @@ export type DiagnosticHealthLevel = 'HEALTHY' | 'DEGRADED' | 'OFFLINE';
 
 export interface DiagnosticSnapshotInput {
   nowMs?: number;
-  brokerHost: string;
-  brokerPort: number;
-  brokerPath: string;
-  useSsl?: boolean;
+  /** Base REST URL of the Smart Home Web Server (e.g. `https://192.168.1.15:5000`). */
+  serverUrl: string;
   brokerStatus: BrokerStatus;
   isNetworkOffline: boolean;
   sessionClientId: string;
@@ -36,7 +34,8 @@ export interface DiagnosticSnapshot {
   contractVersion: string;
   capturedAtIso: string;
   healthLevel: DiagnosticHealthLevel;
-  brokerEndpoint: string;
+  /** Base URL actually polled by the SSE stream (host + port, scheme included). */
+  serverEndpoint: string;
   brokerStatus: BrokerStatus;
   isNetworkOffline: boolean;
   sessionClientId: string;
@@ -61,9 +60,7 @@ export interface DiagnosticSnapshot {
  */
 export function buildDiagnosticSnapshot(input: DiagnosticSnapshotInput): DiagnosticSnapshot {
   const nowMs = input.nowMs ?? Date.now();
-  const scheme = input.useSsl ? 'wss' : 'ws';
-  const normalizedPath = input.brokerPath.startsWith('/') ? input.brokerPath : `/${input.brokerPath}`;
-  const brokerEndpoint = `${scheme}://${input.brokerHost}:${input.brokerPort}${normalizedPath}`;
+  const serverEndpoint = input.serverUrl.replace(/\/+$/, '');
 
   const lastTelemetryAgeSec =
     input.lastTelemetryAtMs !== null
@@ -88,7 +85,7 @@ export function buildDiagnosticSnapshot(input: DiagnosticSnapshotInput): Diagnos
     contractVersion: MQTT_CONTRACT_VERSION,
     capturedAtIso: new Date(nowMs).toISOString(),
     healthLevel,
-    brokerEndpoint,
+    serverEndpoint,
     brokerStatus: input.brokerStatus,
     isNetworkOffline: input.isNetworkOffline,
     sessionClientId: input.sessionClientId,

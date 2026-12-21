@@ -22,9 +22,9 @@ Outputs (all `chmod 0600`, directory git-ignored via `/certs/`):
 
 | File | Consumer |
 | --- | --- |
-| `certs/ca.crt` | **Everyone** (trust anchor): broker, server container (`/run/certs/ca.crt`), browser import, OS trust store for mobile WSS |
+| `certs/ca.crt` | **Everyone** (trust anchor): broker, server container (`/run/certs/ca.crt`), browser import, OS trust store for mobile HTTPS/SSE (`:8443`) |
 | `certs/server.crt` / `server.key` | Web server container (native HTTPS listener, `WEB_TLS_CERT`/`WEB_TLS_KEY`) |
-| `certs/broker.crt` / `broker.key` | EMQX container (MQTTS 8883 / WSS 8084 listeners) |
+| `certs/broker.crt` / `broker.key` | EMQX container (MQTTS 8883 listener) |
 | `certs/esp32.crt` / `esp32.key` | Reserved for the mutual-TLS Phase 6 candidate — not mounted anywhere yet |
 | `certs/ca.key` | **Nothing at runtime.** Keep offline / delete after issuance if you do not need re-issuance |
 
@@ -65,8 +65,8 @@ curl --cacert certs/ca.crt https://localhost:8443/api/health   # → 200
 
 ## 2. Credential rotation (`.env` + EMQX re-bootstrap)
 
-Broker role passwords (`EMQX_ESP32_PASSWORD`, `EMQX_SERVER_PASSWORD`,
-`EMQX_MOBILE_PASSWORD`) are hashed into EMQX's built-in database at **first
+Broker role passwords (`EMQX_ESP32_PASSWORD`, `EMQX_SERVER_PASSWORD`) are
+hashed into EMQX's built-in database at **first
 boot** of the authenticator (bootstrap CSV rendered by
 [docker/emqx/entrypoint.sh](../../docker/emqx/entrypoint.sh)). Changing `.env`
 alone does **not** update an already-provisioned broker — the bootstrap only
@@ -94,9 +94,11 @@ applies while the auth database is empty. Rotate as follows:
 4. Push the new `esp32` password to the device: update
    `LOCAL_MQTT_USERNAME`/`LOCAL_MQTT_PASSWORD` in the gitignored
    `src/config.local.h`, rebuild & flash (`pio run -e wt32-eth01-secure -t upload`).
-5. Push the new credentials to mobile clients (Settings → broker
-   username/password, API token) — they are stored in SecureStore, not
-   AsyncStorage.
+5. Push the new credentials to mobile clients (Settings → server URL, API
+   token) — they are stored in SecureStore, not AsyncStorage. The mobile app
+   has no broker credentials since the WSS→SSE migration; it reaches the
+   server over HTTPS `:8443` (SSE `GET /api/stream` + `POST /api/cmd`) with
+   `ca.crt` trusted via the OS trust store or a public cert.
 6. Verify: anonymous connect is rejected, each role still connects:
    ```bash
    # anonymous must FAIL (auth required)
@@ -115,7 +117,6 @@ applies while the auth database is empty. Rotate as follows:
 | `SERVER_AUTH_TOKEN` | `.env` → server container restart → mobile SecureStore → browser (dashboard login) |
 | `EMQX_SERVER_PASSWORD` | `.env` (+ `MQTT_PASSWORD` if explicitly set) → broker re-bootstrap → server restart |
 | `EMQX_ESP32_PASSWORD` | `.env` → broker re-bootstrap → `src/config.local.h` → re-flash |
-| `EMQX_MOBILE_PASSWORD` | `.env` → broker re-bootstrap → mobile Settings |
 
 ---
 

@@ -8,9 +8,7 @@ import {
 function makeInput(overrides: Partial<DiagnosticSnapshotInput> = {}): DiagnosticSnapshotInput {
   return {
     nowMs: 100_000,
-    brokerHost: '127.0.0.1',
-    brokerPort: 8083,
-    brokerPath: '/mqtt',
+    serverUrl: 'https://192.168.1.15:5000',
     brokerStatus: 'CONNECTED',
     isNetworkOffline: false,
     sessionClientId: 'App_Mobile_web_a1b2c3d4e5f6',
@@ -35,7 +33,7 @@ describe('DiagnosticsService (Structured Troubleshoot Snapshot & Health Assessme
   it('[Diagnostics][Healthy] computes HEALTHY status, endpoint string, and telemetry age in seconds', () => {
     const snap = buildDiagnosticSnapshot(makeInput());
     expect(snap.healthLevel).toBe('HEALTHY');
-    expect(snap.brokerEndpoint).toBe('ws://127.0.0.1:8083/mqtt');
+    expect(snap.serverEndpoint).toBe('https://192.168.1.15:5000');
     expect(snap.lastTelemetryAgeSec).toBe(5);
     expect(snap.esp32Silent).toBe(false);
     expect(snap.lastRttMs).toBe(42);
@@ -64,10 +62,10 @@ describe('DiagnosticsService (Structured Troubleshoot Snapshot & Health Assessme
     const snap = buildDiagnosticSnapshot(
       makeInput({
         lastError: {
-          code: 'WS_UNREACHABLE',
+          code: 'SERVER_UNREACHABLE',
           rawMessage: 'Socket closed',
-          messageKey: 'errWsUnreachable',
-          hintKey: 'hintWsUnreachable',
+          messageKey: 'errServerUnreachable',
+          hintKey: 'hintServerUnreachable',
           retriable: true,
           occurredAtMs: 90_000,
         },
@@ -77,7 +75,7 @@ describe('DiagnosticsService (Structured Troubleshoot Snapshot & Health Assessme
     const parsed = JSON.parse(json);
     expect(parsed.contractVersion).toBe('2.0.0');
     expect(parsed.sessionClientId).toBe('App_Mobile_web_a1b2c3d4e5f6');
-    expect(parsed.lastErrorCode).toBe('WS_UNREACHABLE');
+    expect(parsed.lastErrorCode).toBe('SERVER_UNREACHABLE');
     expect(json).not.toContain('Error:');
   });
 });

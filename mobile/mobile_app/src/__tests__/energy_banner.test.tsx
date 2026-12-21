@@ -26,11 +26,11 @@ function TestWrapper({
         <PreferencesProvider>
           <FeedbackProvider>
             <LogProvider>
-              <MqttProvider>
-                <ServerApiProvider>
+              <ServerApiProvider>
+                <MqttProvider>
                   <DeviceProvider>{children}</DeviceProvider>
-                </ServerApiProvider>
-              </MqttProvider>
+                </MqttProvider>
+              </ServerApiProvider>
             </LogProvider>
           </FeedbackProvider>
         </PreferencesProvider>

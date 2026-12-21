@@ -120,11 +120,11 @@ function TestWrapper({ children }: { children: React.ReactNode }) {
         <FeedbackProvider>
           <AuthProvider>
             <LogProvider>
-              <MqttProvider>
-                <ServerApiProvider>
+              <ServerApiProvider>
+                <MqttProvider>
                   <PreferencesProvider>{children}</PreferencesProvider>
-                </ServerApiProvider>
-              </MqttProvider>
+                </MqttProvider>
+              </ServerApiProvider>
             </LogProvider>
           </AuthProvider>
         </FeedbackProvider>

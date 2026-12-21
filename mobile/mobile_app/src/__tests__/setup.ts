@@ -1,5 +1,23 @@
 (globalThis as any).__DEV__ = true;
 
+// Web-storage shim (mirrors browser window.localStorage). Replaces the old
+// mqttPolyfill test-env responsibility after the WSS→SSE migration: appStorage
+// and secureStorage web fallbacks read/write through `window.localStorage`.
+const webMemoryStore = new Map<string, string>();
+if (typeof (globalThis as any).window === 'undefined') {
+  (globalThis as any).window = {
+    localStorage: {
+      getItem: (key: string) => webMemoryStore.get(key) ?? null,
+      setItem: (key: string, value: string) => void webMemoryStore.set(key, String(value)),
+      removeItem: (key: string) => void webMemoryStore.delete(key),
+      clear: () => void webMemoryStore.clear(),
+      get length() {
+        return webMemoryStore.size;
+      },
+    },
+  };
+}
+
 import React from 'react';
 import { vi } from 'vitest';
 import { createHash, randomBytes } from 'node:crypto';

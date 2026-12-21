@@ -11,9 +11,10 @@ Covers:
 - docker/emqx/acl.conf structural sanity (legacy fallback + scoped roles).
 - Phase 5A PKI foundation: openssl-only scripts/gen-certs.sh + gitignored
   certs/ directory (plans/phase-5-security-hardening.md Task A1).
-- Phase 5A broker TLS listeners: entrypoint-generated emqx-tls.hocon
-  (mqtts 8883 / wss 8084), compose ports + read-only cert mounts, Dockerfile
-  EXPOSE (Task A2).
+- Phase 5A broker TLS listener: entrypoint-generated emqx-tls.hocon
+  (mqtts 8883), compose ports + read-only cert mounts, Dockerfile
+  EXPOSE (Task A2). The former WSS listener (:8084) and `mobile` broker
+  role are removed; tests also pin their absence.
 
 Runs the real handler through a live ThreadedHTTPServer (same pattern as
 test_api_controller.py) with mocked MQTT; everything shuts down cleanly.
@@ -785,12 +786,17 @@ class TestAclConfStructuralSanity:
             '"smarthome/cmd"',
             '{username, "server"}',
             '"smarthome/#"',
-            '{username, "mobile"}',
         ],
     )
     def test_acl_contains_required_rules(self, needle):
         content = ACL_FILE.read_text(encoding="utf-8")
         assert needle in content, f"acl.conf must contain {needle!r}"
+
+    def test_acl_contains_no_mobile_role(self):
+        content = ACL_FILE.read_text(encoding="utf-8")
+        assert '{username, "mobile"}' not in content, (
+            "the mobile broker role ACL block must stay removed"
+        )
 
     def test_legacy_fallback_precedes_final_deny(self):
         content = ACL_FILE.read_text(encoding="utf-8")
@@ -1146,7 +1152,7 @@ class TestPhaseACertGeneration:
 
 
 # ---------------------------------------------------------------------------
-# Phase 5A — Task A2: EMQX TLS listeners (8883 mqtts / 8084 wss)
+# Phase 5A — Task A2: EMQX TLS listener (8883 mqtts; WSS 8084 removed)
 # ---------------------------------------------------------------------------
 
 
@@ -1161,10 +1167,15 @@ class TestPhaseAEmqxTlsListeners:
         assert re.search(r'TLS_HOCON=.*emqx-tls\.hocon', script), "must target emqx-tls.hocon"
         assert "listeners.ssl.default" in script, "must configure the MQTTS listener"
         assert 'bind = "0.0.0.0:8883"' in script
-        assert "listeners.wss.default" in script, "must configure the WSS listener"
-        assert 'bind = "0.0.0.0:8084"' in script
         for opt in ("ssl_options", "cacertfile", "certfile", "keyfile"):
             assert opt in script, f"ssl_options must set {opt}"
+
+    def test_entrypoint_has_no_wss_listener(self):
+        # The WSS listener (:8084) was removed with the mobile broker role;
+        # the entrypoint must not regenerate it.
+        script = ENTRYPOINT_FILE.read_text(encoding="utf-8")
+        assert "listeners.wss.default" not in script, "WSS listener must stay removed"
+        assert "8084" not in script, "port 8084 must not reappear in the entrypoint"
 
     def test_entrypoint_tls_block_gated_on_cert_files(self):
         script = ENTRYPOINT_FILE.read_text(encoding="utf-8")
@@ -1225,7 +1236,6 @@ class TestPhaseAEmqxTlsListeners:
             # Dummy passwords: the auth=true branch fails fast without them.
             env.setdefault("EMQX_ESP32_PASSWORD", "test-esp32-pass")
             env.setdefault("EMQX_SERVER_PASSWORD", "test-server-pass")
-            env.setdefault("EMQX_MOBILE_PASSWORD", "test-mobile-pass")
         env.pop("EMQX_SECURITY_PROFILE", None)
         return subprocess.run(
             ["sh", str(stub), *args],
@@ -1246,7 +1256,7 @@ class TestPhaseAEmqxTlsListeners:
         assert tls_hocon.is_file(), "EMQX_TLS_ENABLED=true + certs must write emqx-tls.hocon"
         content = tls_hocon.read_text(encoding="utf-8")
         assert 'bind = "0.0.0.0:8883"' in content
-        assert 'bind = "0.0.0.0:8084"' in content
+        assert "8084" not in content, "the WSS listener (:8084) must stay removed"
         assert f'cacertfile = "{etc}/certs/ca.crt"' in content
         assert f'certfile = "{etc}/certs/broker.crt"' in content
         assert f'keyfile = "{etc}/certs/broker.key"' in content
@@ -1338,9 +1348,9 @@ class TestPhaseAEmqxTlsListeners:
     def test_compose_publishes_tls_ports(self):
         compose = COMPOSE_FILE.read_text(encoding="utf-8")
         assert '- "8883:8883"' in compose, "compose must publish 8883 (mqtts)"
-        assert '- "8084:8084"' in compose, "compose must publish 8084 (wss)"
         assert '# - "8883:8883"' not in compose, "remove the stale commented port"
-        assert '# - "8084:8084"' not in compose, "remove the stale commented port"
+        assert '- "8084:8084"' not in compose, "WSS 8084 publish must stay removed"
+        assert "8084" not in compose, "port 8084 must not reappear in compose"
 
     def test_compose_mounts_broker_certs_read_only(self):
         compose = COMPOSE_FILE.read_text(encoding="utf-8")
@@ -1359,7 +1369,7 @@ class TestPhaseAEmqxTlsListeners:
 
     def test_compose_defines_emqx_tls_enabled(self):
         compose = COMPOSE_FILE.read_text(encoding="utf-8")
-        # Phase E1: TLS listeners are on by default (mqtts 8883 / wss 8084);
+        # Phase E1: the TLS listener is on by default (mqtts 8883);
         # the legacy classroom stack opts out explicitly via .env.
         assert "EMQX_TLS_ENABLED=${EMQX_TLS_ENABLED:-true}" in compose, (
             "Phase E1 flips broker TLS on by default (atomic MQTTS contract)"
@@ -1369,8 +1379,9 @@ class TestPhaseAEmqxTlsListeners:
     def test_broker_dockerfile_exposes_tls_ports(self):
         dockerfile = BROKER_DOCKERFILE.read_text(encoding="utf-8")
         assert re.search(
-            r"^EXPOSE\s+1883\s+8083\s+8883\s+8084\s+18083\s*$", dockerfile, re.MULTILINE
-        ), "Dockerfile must EXPOSE 1883 8083 8883 8084 18083"
+            r"^EXPOSE\s+1883\s+8083\s+8883\s+18083\s*$", dockerfile, re.MULTILINE
+        ), "Dockerfile must EXPOSE 1883 8083 8883 18083 (WSS 8084 removed)"
+        assert "8084" not in dockerfile, "port 8084 must not reappear in the Dockerfile"
 
 
 class TestComposeConfigValidation:
@@ -1419,7 +1430,7 @@ class TestPhaseBEmqxSuperuserScoping:
             for line in script.splitlines()
             if line.strip().startswith("bootstrap_line ")
         ]
-        assert len(bootstrap_calls) == 3, "expected exactly three bootstrap rows (esp32, server, mobile)"
+        assert len(bootstrap_calls) == 2, "expected exactly two bootstrap rows (esp32, server)"
         for line in bootstrap_calls:
             assert line.endswith('"false"'), (
                 f"no bootstrap user may be a superuser, found: {line}"
@@ -1446,7 +1457,6 @@ class TestPhaseBEmqxSuperuserScoping:
         env["EMQX_AUTH_ENABLED"] = "true"
         env["EMQX_ESP32_PASSWORD"] = "test-esp32-pass"
         env["EMQX_SERVER_PASSWORD"] = "test-server-pass"
-        env["EMQX_MOBILE_PASSWORD"] = "test-mobile-pass"
         env.pop("EMQX_SECURITY_PROFILE", None)
         proc = subprocess.run(
             ["sh", str(stub), "emqx", "foreground"],
@@ -1466,12 +1476,14 @@ class TestPhaseBEmqxSuperuserScoping:
         ]
         assert rows[0] == ["user_id", "password_hash", "salt", "is_superuser"]
         users = {row[0]: row for row in rows[1:]}
-        assert set(users) == {"esp32", "server", "mobile"}
+        assert set(users) == {"esp32", "server"}, (
+            "the mobile broker role must stay removed from the bootstrap"
+        )
         for user, row in users.items():
             assert row[3] == "false", f"bootstrap user {user!r} must have is_superuser=false"
         # Hashed rows only: no plaintext password may reach disk.
         csv_text = bootstrap.read_text(encoding="utf-8")
-        for plaintext in ("test-esp32-pass", "test-server-pass", "test-mobile-pass"):
+        for plaintext in ("test-esp32-pass", "test-server-pass"):
             assert plaintext not in csv_text
 
 
@@ -1490,7 +1502,6 @@ class TestPhaseBComposeSecureDefaults:
     REQUIRED_ENV_KEYS = (
         "EMQX_ESP32_PASSWORD",
         "EMQX_SERVER_PASSWORD",
-        "EMQX_MOBILE_PASSWORD",
         "SERVER_AUTH_TOKEN",
         "MQTT_PASSWORD",
         "CORS_ALLOWED_ORIGINS",
@@ -1574,7 +1585,7 @@ class TestPhaseBComposeSecureDefaults:
         # Every secret value must be an empty placeholder — examples never
         # carry credentials, and no test-generated password may leak in.
         text = self.ENV_EXAMPLE_FILE.read_text(encoding="utf-8")
-        for key in ("EMQX_ESP32_PASSWORD", "EMQX_SERVER_PASSWORD", "EMQX_MOBILE_PASSWORD",
+        for key in ("EMQX_ESP32_PASSWORD", "EMQX_SERVER_PASSWORD",
                     "SERVER_AUTH_TOKEN", "MQTT_PASSWORD"):
             match = re.search(rf"^{key}=(.*)$", text, re.MULTILINE)
             assert match is not None, f"{key} missing from .env.example"
@@ -1634,10 +1645,10 @@ class TestPhaseBComposeSecureDefaults:
     def test_server_readme_describes_phase_e_tls_defaults(self):
         # Phase E review M1: the pre-Phase-E note ("plaintext MQTT 1883 until
         # Phase E") must be gone; the README must describe the new defaults:
-        # EMQX TLS 8883/8084, server MQTTS with the mounted CA, dashboard
+        # EMQX TLS 8883, server MQTTS with the mounted CA, dashboard
         # served over HTTPS on the published 8443 port.
         text = self.SERVER_README.read_text(encoding="utf-8")
-        for needle in ("8883", "8084", "8443", "MQTT_TLS_CA"):
+        for needle in ("8883", "8443", "MQTT_TLS_CA"):
             assert needle in text, f"server/README.md must describe the Phase E default {needle!r}"
         assert "plaintext `MQTT_PORT=1883`" not in text, (
             "the stale 'plaintext 1883 until Phase E' note must be removed"

@@ -216,10 +216,13 @@ export const QuickActionsModal: React.FC<QuickActionsModalProps> = ({
                     {t('quickActionDiagnostics')}
                   </Text>
                   <Text style={[styles.diagLine, { color: theme.textPrimary }]}>
-                    Broker: {brokerConfig.host}:{brokerConfig.port} ({isConnected ? 'CONNECTED' : 'OFFLINE'})
+                    Server: {brokerConfig.host} ({isConnected ? 'CONNECTED' : 'OFFLINE'})
                   </Text>
                   <Text style={[styles.diagLine, { color: theme.textPrimary }]}>
-                    QoS: 0 (At most once) • LWT Topic: smarthome/logs
+                    Transport: SSE + REST over HTTPS
+                  </Text>
+                  <Text style={[styles.diagLine, { color: theme.textPrimary }]}>
+                    GET /api/stream • POST /api/cmd
                   </Text>
                 </View>
               </View>

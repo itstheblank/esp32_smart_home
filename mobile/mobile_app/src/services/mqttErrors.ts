@@ -1,14 +1,25 @@
 import type { TranslationKey } from '../constants/translations';
 
+/**
+ * Typed connection error codes (SSE transport era).
+ *   NETWORK_OFFLINE     — the OS reports no connectivity (highest priority).
+ *   INVALID_SERVER_CFG  — malformed server URL / host / scheme in Settings.
+ *   SERVER_UNREACHABLE  — TCP/TLS or HTTP failure reaching the server.
+ *   CONNECTION_TIMEOUT  — the connect attempt exceeded the timeout budget.
+ *   STREAM_INTERRUPTED  — an established SSE stream ended or errored mid-run.
+ *   AUTH_REQUIRED       — hardened 401: token missing/invalid/expired.
+ *   RATE_LIMITED        — hardened 429: server-side rate limit hit.
+ *   PUBLISH_FAILED      — `POST /api/cmd` failed at runtime.
+ */
 export type MqttErrorCode =
   | 'NETWORK_OFFLINE'
-  | 'INVALID_BROKER_CFG'
-  | 'WS_UNREACHABLE'
+  | 'INVALID_SERVER_CFG'
+  | 'SERVER_UNREACHABLE'
   | 'CONNECTION_TIMEOUT'
-  | 'KEEPALIVE_LOST'
-  | 'PUBLISH_FAILED'
-  | 'ESP32_SILENT'
-  | 'PROTOCOL_PARSE_ERR';
+  | 'STREAM_INTERRUPTED'
+  | 'AUTH_REQUIRED'
+  | 'RATE_LIMITED'
+  | 'PUBLISH_FAILED';
 
 export interface MqttDiagnosticError {
   code: MqttErrorCode;
@@ -23,6 +34,8 @@ export interface ClassifyMqttErrorOptions {
   isNetworkOnline?: boolean;
   phase?: 'connect' | 'runtime' | 'publish';
   nowMs?: number;
+  /** Explicit override (e.g. mapped from an HTTP status) that wins over inference. */
+  code?: MqttErrorCode;
 }
 
 function extractErrorMessage(raw: unknown): string {
@@ -34,9 +47,71 @@ function extractErrorMessage(raw: unknown): string {
   return String(raw ?? 'Unknown MQTT error');
 }
 
+interface ErrorDescriptor {
+  code: MqttErrorCode;
+  messageKey: TranslationKey;
+  hintKey: TranslationKey;
+  retriable: boolean;
+}
+
+const ERROR_DESCRIPTORS: Record<MqttErrorCode, ErrorDescriptor> = {
+  NETWORK_OFFLINE: {
+    code: 'NETWORK_OFFLINE',
+    messageKey: 'errNetworkOffline',
+    hintKey: 'hintNetworkOffline',
+    retriable: false,
+  },
+  INVALID_SERVER_CFG: {
+    code: 'INVALID_SERVER_CFG',
+    messageKey: 'errInvalidServerCfg',
+    hintKey: 'hintInvalidServerCfg',
+    retriable: false,
+  },
+  SERVER_UNREACHABLE: {
+    code: 'SERVER_UNREACHABLE',
+    messageKey: 'errServerUnreachable',
+    hintKey: 'hintServerUnreachable',
+    retriable: true,
+  },
+  CONNECTION_TIMEOUT: {
+    code: 'CONNECTION_TIMEOUT',
+    messageKey: 'errConnectionTimeout',
+    hintKey: 'hintConnectionTimeout',
+    retriable: true,
+  },
+  STREAM_INTERRUPTED: {
+    code: 'STREAM_INTERRUPTED',
+    messageKey: 'errStreamInterrupted',
+    hintKey: 'hintStreamInterrupted',
+    retriable: true,
+  },
+  AUTH_REQUIRED: {
+    code: 'AUTH_REQUIRED',
+    messageKey: 'errAuthRequired',
+    hintKey: 'hintAuthRequired',
+    retriable: false,
+  },
+  RATE_LIMITED: {
+    code: 'RATE_LIMITED',
+    messageKey: 'errRateLimited',
+    hintKey: 'hintRateLimited',
+    retriable: true,
+  },
+  PUBLISH_FAILED: {
+    code: 'PUBLISH_FAILED',
+    messageKey: 'errPublishFailed',
+    hintKey: 'hintPublishFailed',
+    retriable: true,
+  },
+};
+
+function descriptorFor(code: MqttErrorCode): ErrorDescriptor {
+  return ERROR_DESCRIPTORS[code];
+}
+
 /**
- * Pure deterministic classifier turning raw Paho/WebSocket/network errors into
- * typed `MqttDiagnosticError` values with bilingual user messages & troubleshoot hints.
+ * Pure deterministic classifier turning raw transport/HTTP errors into typed
+ * `MqttDiagnosticError` values with bilingual user messages & troubleshoot hints.
  */
 export function classifyMqttError(
   rawError: unknown,
@@ -46,84 +121,67 @@ export function classifyMqttError(
   const lower = rawMessage.toLowerCase();
   const occurredAtMs = options.nowMs ?? Date.now();
 
+  const build = (code: MqttErrorCode): MqttDiagnosticError => ({
+    code,
+    rawMessage,
+    messageKey: descriptorFor(code).messageKey,
+    hintKey: descriptorFor(code).hintKey,
+    retriable: descriptorFor(code).retriable,
+    occurredAtMs,
+  });
+
   if (options.isNetworkOnline === false) {
-    return {
-      code: 'NETWORK_OFFLINE',
-      rawMessage,
-      messageKey: 'errNetworkOffline',
-      hintKey: 'hintNetworkOffline',
-      retriable: false,
-      occurredAtMs,
-    };
+    return build('NETWORK_OFFLINE');
+  }
+
+  if (options.code) {
+    return build(options.code);
   }
 
   if (options.phase === 'publish') {
-    return {
-      code: 'PUBLISH_FAILED',
-      rawMessage,
-      messageKey: 'errPublishFailed',
-      hintKey: 'hintPublishFailed',
-      retriable: true,
-      occurredAtMs,
-    };
+    return build('PUBLISH_FAILED');
+  }
+
+  if (lower.includes('401') || lower.includes('unauthorized')) {
+    return build('AUTH_REQUIRED');
+  }
+
+  if (lower.includes('429') || lower.includes('too many requests') || lower.includes('rate limit')) {
+    return build('RATE_LIMITED');
   }
 
   if (
-    lower.includes('amqjs0013e') ||
-    lower.includes('invalid argument') ||
+    lower.includes('invalid server') ||
+    lower.includes('invalid url') ||
     lower.includes('invalid host') ||
     lower.includes('invalid port') ||
-    lower.includes('invalid uri') ||
-    lower.includes('reserved client')
+    lower.includes('cannot resolve host') ||
+    lower.includes('name or service not known')
   ) {
-    return {
-      code: 'INVALID_BROKER_CFG',
-      rawMessage,
-      messageKey: 'errInvalidBrokerCfg',
-      hintKey: 'hintInvalidBrokerCfg',
-      retriable: false,
-      occurredAtMs,
-    };
+    return build('INVALID_SERVER_CFG');
+  }
+
+  if (lower.includes('timed out') || lower.includes('timeout')) {
+    return build('CONNECTION_TIMEOUT');
   }
 
   if (
-    lower.includes('amqjs0012e') ||
-    lower.includes('timed out') ||
-    lower.includes('timeout')
+    lower.includes('failed to fetch') ||
+    lower.includes('fetch failed') ||
+    lower.includes('network') ||
+    lower.includes('refused') ||
+    lower.includes('unreachable')
   ) {
-    return {
-      code: 'CONNECTION_TIMEOUT',
-      rawMessage,
-      messageKey: 'errConnectionTimeout',
-      hintKey: 'hintConnectionTimeout',
-      retriable: true,
-      occurredAtMs,
-    };
+    return build('SERVER_UNREACHABLE');
   }
 
   if (
-    lower.includes('amqjs0008i') ||
-    lower.includes('socket closed') ||
-    lower.includes('keepalive') ||
-    lower.includes('ping timeout') ||
+    lower.includes('aborted') ||
+    lower.includes('stream') ||
     options.phase === 'runtime'
   ) {
-    return {
-      code: 'KEEPALIVE_LOST',
-      rawMessage,
-      messageKey: 'errKeepaliveLost',
-      hintKey: 'hintKeepaliveLost',
-      retriable: true,
-      occurredAtMs,
-    };
+    return build('STREAM_INTERRUPTED');
   }
 
-  return {
-    code: 'WS_UNREACHABLE',
-    rawMessage,
-    messageKey: 'errWsUnreachable',
-    hintKey: 'hintWsUnreachable',
-    retriable: true,
-    occurredAtMs,
-  };
+  return build('SERVER_UNREACHABLE');
 }
