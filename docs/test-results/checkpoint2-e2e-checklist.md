@@ -133,7 +133,7 @@ count 40 commands = 20 full cycles, or use the script's device/interval flags.)
 | 6.1 | 20 OPEN/CLOSE cycles executed | Start time: __________ | [ ] | __________ |
 | 6.2 | 0 jams / mechanical stalls during the run | 0 jams | [ ] | __________ |
 | 6.3 | 0 ESP32 resets / brownouts under servo load (review focus) | 0 resets | [ ] | __________ |
-| 6.4 | Consistent servo travel on every cycle (each cycle reaches 0° closed / 180° open, no partial sweeps) | 20/20 consistent | [ ] | __________ |
+| 6.4 | Consistent servo travel on every cycle (each cycle reaches 0° closed / 90° open, no partial sweeps) | 20/20 consistent | [ ] | __________ |
 | 6.5 | `smarthome/logs` shows a success:true OPEN/CLOSE pair per cycle | 20/20 logged | [ ] | __________ |
 | 6.6 | End time | __________ | [ ] | __________ |
 

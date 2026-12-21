@@ -163,7 +163,7 @@ authorized RFID open the door auto-closes after 5 s
 | 4.1.4 | Servo power rail re-measured **during** a sweep: LM2596 output must not sag enough to brownout the ESP32 | ≥ 4.75V under load | [x] — Confirmed on bench (numeric value not recorded); no brownout since the servo moved to its dedicated 5V supply (Section 1) |
 | 4.1.5 | Linkage mechanically isolated from the ESP32 board (no vibration transfer to wiring / headers) | Hand-tight, zip-tied, no loose wires | [x] — Confirmed on bench |
 
-> **Bench result (2026-12-05):** the SG90 door linkage sweeps 0° (CLOSED) ↔ 180° (OPEN)
+> **Bench result (2026-12-05):** the SG90 door linkage sweeps 0° (CLOSED) ↔ 90° (OPEN)
 > cleanly without binding or stalling. The initial servo startup/stall brownout was
 > resolved by isolating the servo power (Section 1).
 
@@ -253,7 +253,7 @@ Capture and file photos for the final report (Phase 3 Task 4). Store them in
 | 6.1 | Full wiring overview (top view of the complete model) | `docs/hardware/wiring-overview.jpg` | [ ] |
 | 6.2 | RC522 close-up showing 3.3V VCC + SPI wires on IO14/IO17/IO35/IO32/IO33 | `docs/hardware/wiring-rc522.jpg` | [ ] |
 | 6.3 | Power rails: 12V adapter → LM2596 → servo, with common-GND bus visible | `docs/hardware/power-rails.jpg` | [ ] |
-| 6.4 | SG90 door linkage at 0° (closed) and 180° (open) | `docs/hardware/door-linkage-closed.jpg` / `-open.jpg` | [ ] |
+| 6.4 | SG90 door linkage at 0° (closed) and 90° (open) | `docs/hardware/door-linkage-closed.jpg` / `-open.jpg` | [ ] |
 | 6.5 | PIR mounting position (distance from servo/relay visible) | `docs/hardware/pir-placement.jpg` | [ ] |
 | 6.6 | Serial Monitor screenshot of the boot diagnostic (RC522 0x82 + Wi-Fi IP + MQTT connected + OTA ready) | `docs/reports/boot-diagnostic-serial.jpg` | [ ] |
 | 6.7 | WT32-ETH01 flashing setup (USB-TTL + IO0 strap) | `docs/hardware/wt32-flash-setup.jpg` | [ ] |
