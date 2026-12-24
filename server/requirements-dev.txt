@@ -1,5 +1,5 @@
 -r requirements.txt
-pytest>=8.0
+pytest>=9.2.0
 # PyYAML: parses the .github/workflows/*.yml + dependabot.yml files in
 # server/tests/test_ci_security.py (Phase 5I CI structural tests).
 PyYAML>=6.0
