@@ -1,6 +1,6 @@
 # Dockerfile for EMQX MQTT Broker
 # Project: ESP32 Smart Home
-FROM emqx/emqx-enterprise:6.2.4
+FROM emqx/emqx-enterprise:6.3.3
 
 LABEL maintainer="Smart Home Team"
 LABEL description="EMQX MQTT Broker for ESP32 Smart Home Project"
