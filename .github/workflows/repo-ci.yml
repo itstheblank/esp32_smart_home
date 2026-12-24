@@ -110,7 +110,7 @@ jobs:
           python-version: "3.12"
 
       - name: Cache PlatformIO Packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.platformio
           key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
