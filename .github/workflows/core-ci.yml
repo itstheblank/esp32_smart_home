@@ -80,7 +80,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Cache PlatformIO Packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.platformio
