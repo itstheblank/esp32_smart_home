@@ -51,23 +51,30 @@ static void connectOnce(PubSubClient &client, const char *clientId, const char *
   }
 }
 
-// MQTT callback (Task M1-05 & M1-06): buffer, log and dispatch to the matching handler.
+// MQTT callback (Task M1-05 & M1-06): buffer, validate bounds, and dispatch.
 static void dispatchMessage(const char *const *commandTopics, CommandHandler *commandHandlers,
                             int commandCount, char *topic, byte *payload, unsigned int length)
 {
-  // Buffer is PAYLOAD_BUFFER_SIZE + 1 so an exact PAYLOAD_BUFFER_SIZE-byte
-  // JSON payload (the command limit, see COMMAND_MAX_PAYLOAD_BYTES in
-  // core/command_parser.h) is copied in full instead of truncated to 191 bytes.
+  if (topic == nullptr)
+  {
+    return;
+  }
+
   static char buffer[PAYLOAD_BUFFER_SIZE + 1];
-  unsigned int n = length < PAYLOAD_BUFFER_SIZE ? length : PAYLOAD_BUFFER_SIZE;
-  memcpy(buffer, payload, n);
-  buffer[n] = '\0';
+  const bool oversized = length > PAYLOAD_BUFFER_SIZE || (payload == nullptr && length > 0);
+  if (!oversized && length > 0)
+  {
+    memcpy(buffer, payload, length);
+  }
+  buffer[oversized ? 0 : length] = '\0';
 
   for (int i = 0; i < commandCount; i++)
   {
-    if (strcmp(topic, commandTopics[i]) == 0)
+    if (commandTopics[i] != nullptr && strcmp(topic, commandTopics[i]) == 0)
     {
-      commandHandlers[i](buffer, n);
+      // Pass real `length` with nullptr on oversized payloads so parse_command()
+      // returns ERR_PAYLOAD_BOUNDS instead of executing silently truncated JSON.
+      commandHandlers[i](oversized ? nullptr : buffer, length);
       break;
     }
   }
@@ -98,6 +105,8 @@ void MqttService::begin(const char *broker, int port, const char *id, const char
   {
     wifiClient.setCACert(SMARTHOME_CA_PEM);
   }
+#else
+  tlsReady = true;
 #endif
 
   client.setClient(wifiClient);

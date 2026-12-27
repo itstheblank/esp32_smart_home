@@ -1,46 +1,94 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { View, Text, StyleSheet } from 'react-native';
 import { useDevice } from '../../context/DeviceContext';
 import { useMqtt } from '../../context/MqttContext';
+import { useServerApi } from '../../context/ServerApiContext';
 import { useTheme } from '../../context/ThemeContext';
 import { useI18n } from '../../context/I18nContext';
+import { ServerApiError, type EnergyStats } from '../../services/serverApiClient';
 import { AppIcons } from '../common/AppIcons';
 import { radius, spacing } from '@repo/design-tokens';
 
 export interface EnergyBannerProps {
+  /** Optional explicit override (primarily for tests/previews); omits live fetch when set. */
   percent?: string;
 }
 
 /**
  * EnergyBanner Component
- * 100% Pixel-perfect implementation based on prototype.html (.energy-card lines 420-462 & 1547-1560)
+ * Hydrates real 24h lighting duty-cycle / energy telemetry from `GET /api/stats/energy`
+ * when connected to the Smart Home server instead of displaying a hardcoded fake figure.
  */
-export const EnergyBanner: React.FC<EnergyBannerProps> = ({ percent = '+35%' }) => {
-  const { esp32Online } = useDevice();
+export const EnergyBanner: React.FC<EnergyBannerProps> = ({ percent }) => {
+  const { esp32Online, lightFsm } = useDevice();
   const { isConnected } = useMqtt();
+  const { client, reportAuthRequired } = useServerApi();
   const { theme, isDarkMode } = useTheme();
   const { t, currentLang } = useI18n();
+  const [stats, setStats] = useState<EnergyStats | null>(null);
 
-  // Status mapping matching prototype logic:
-  // if (!isBrokerConnected) espUnknown
-  // else espState === 'ONLINE' ? espOnline : espOffline
+  useEffect(() => {
+    if (percent !== undefined) return;
+    if (!isConnected) {
+      setStats(null);
+      return;
+    }
+    let active = true;
+    void client
+      .getEnergyStats({ hours: 24 })
+      .then((data) => {
+        if (active) setStats(data);
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        if (err instanceof ServerApiError && err.status === 401) {
+          reportAuthRequired();
+        }
+        setStats(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [client, isConnected, lightFsm, percent, reportAuthRequired]);
+
   const isHealthy = isConnected && esp32Online;
 
   const getStatusBadge = () => {
-    if (!isConnected) return currentLang === 'vi' ? 'KHÔNG RÕ' : 'UNKNOWN';
-    if (esp32Online) return 'ONLINE';
-    return 'OFFLINE';
+    if (!isConnected) return currentLang === 'vi' ? 'CHƯA KẾT NỐI' : 'DISCONNECTED';
+    if (esp32Online) return currentLang === 'vi' ? 'TRỰC TUYẾN' : 'ONLINE';
+    return currentLang === 'vi' ? 'NGOẠI TUYẾN' : 'OFFLINE';
   };
 
   const getStatusSuffix = () => {
-    if (!isConnected) return currentLang === 'vi' ? '(Mất Broker)' : '(Broker Down)';
-    if (esp32Online) return '(LWT OK)';
-    return currentLang === 'vi' ? '(Mất kết nối)' : '(Disconnected)';
+    if (!isConnected) return currentLang === 'vi' ? '(Máy chủ)' : '(Server)';
+    if (esp32Online) return '';
+    return currentLang === 'vi' ? '(Mất thiết bị)' : '(Device Offline)';
   };
 
+  const primaryDisplay = (() => {
+    if (percent !== undefined) return percent;
+    if (!isConnected) return '—';
+    if (!stats || !stats.hasData) return '0.0 Wh';
+    return `${stats.estimatedWh.toFixed(1)} Wh`;
+  })();
+
+  const telemetrySub = (() => {
+    if (percent !== undefined) return null;
+    if (!isConnected) return t('energyOffline');
+    if (!stats || !stats.hasData) return t('energyNoData');
+    return t('energyDutySummary', {
+      pct: stats.dutyCyclePercent.toFixed(1),
+      wh: stats.estimatedWh.toFixed(1),
+    });
+  })();
+
   const statusColor = isHealthy
-    ? (isDarkMode ? '#4ADE80' : '#22C55E')
-    : (isDarkMode ? '#F87171' : '#EF4444');
+    ? isDarkMode
+      ? '#4ADE80'
+      : '#22C55E'
+    : isDarkMode
+      ? '#F87171'
+      : '#EF4444';
 
   const energyGreen = isDarkMode ? '#4ADE80' : '#22C55E';
   const yellowLight = isDarkMode ? '#FACC15' : '#FFC700';
@@ -57,18 +105,17 @@ export const EnergyBanner: React.FC<EnergyBannerProps> = ({ percent = '+35%' }) 
       ]}
     >
       <View style={styles.energyInfo}>
-        <Text style={[styles.label, { color: theme.textSecondary }]}>
-          {t('energyTitle')}
+        <Text style={[styles.label, { color: theme.textSecondary }]}>{t('energyTitle')}</Text>
+        <Text style={[styles.value, { color: isConnected || percent !== undefined ? energyGreen : theme.textSecondary }]}>
+          {primaryDisplay}
         </Text>
-        <Text style={[styles.value, { color: energyGreen }]}>
-          {percent}
-        </Text>
+        {telemetrySub ? (
+          <Text style={[styles.telemetrySub, { color: theme.textSecondary }]}>{telemetrySub}</Text>
+        ) : null}
         <Text style={[styles.sub, { color: theme.textMuted }]}>
           ESP32:{' '}
-          <Text style={[styles.statusHighlight, { color: statusColor }]}>
-            {getStatusBadge()}
-          </Text>{' '}
-           {getStatusSuffix()}
+          <Text style={[styles.statusHighlight, { color: statusColor }]}>{getStatusBadge()}</Text>
+          {getStatusSuffix() ? ` ${getStatusSuffix()}` : ''}
         </Text>
       </View>
 
@@ -90,7 +137,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    // Shadow matching prototype: box-shadow: var(--shadow-card)
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 10 },
     shadowRadius: 30,
@@ -111,6 +157,11 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     marginVertical: 2,
     letterSpacing: -0.5,
+  },
+  telemetrySub: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    marginBottom: 2,
   },
   sub: {
     fontSize: 12,

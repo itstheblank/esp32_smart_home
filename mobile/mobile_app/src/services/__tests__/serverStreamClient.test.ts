@@ -456,4 +456,23 @@ describe('ServerStreamClient (XHR incremental SSE client for /api/stream)', () =
     h.timers.advance(1_000);
     expect(h.xhrs).toHaveLength(0);
   });
+
+  it('[Stream][Security][H-4] clamps Retry-After into [1, 300]s (prevents 0ms storm & 32-bit overflow)', () => {
+    const h = makeClient();
+    h.client.start();
+    h.xhrs[0]!.emit(429, '', { 'Retry-After': '0' });
+    expect(h.rateLimitedWith[0]).toBe(1);
+
+    h.timers.advance(1_000);
+    h.xhrs[1]!.emit(429, '', { 'Retry-After': '999999999' });
+    expect(h.rateLimitedWith[1]).toBe(300);
+  });
+
+  it('[Stream][Security][M-8] rejects HTTP 200 responses with non-SSE Content-Type (e.g. HTML portal)', () => {
+    const h = makeClient();
+    h.client.start();
+    h.xhrs[0]!.emit(200, '<html>captive portal</html>', { 'Content-Type': 'text/html' });
+    expect(h.xhrs[0]!.aborted).toBe(true);
+    expect(h.client.getStatus()).toBe('RECONNECTING');
+  });
 });

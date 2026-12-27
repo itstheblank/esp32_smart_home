@@ -48,7 +48,7 @@ vi.mock('../context/AuthContext', () => ({
 vi.mock('../context/ServerApiContext', () => ({
   useServerApi: () => ({
     client: {},
-    config: { scheme: 'https', serverPort: 5000, authTokenRef: 'sm_server_api_token' },
+    config: { scheme: 'https', serverPort: 8443, authTokenRef: 'sm_server_api_token' },
     updateServerApiConfig: mocks.updateServerApiConfig,
     saveApiToken: mocks.saveApiToken,
     serverAuthRequired: false,
@@ -171,7 +171,7 @@ describe('SettingsScreen API token save feedback (Phase F review — Low #4)', (
     cleanup();
   });
 
-  it('[SaveToken][OrderedToast] shows the success toast only AFTER saveApiToken resolves — never before the SecureStore write completes', async () => {
+  it('[SaveToken][OrderedToast] shows the success toast only AFTER saveApiToken resolves and BEFORE connect() runs (M-2)', async () => {
     let resolveSave!: () => void;
     mocks.saveApiToken.mockImplementation(
       () =>
@@ -181,41 +181,58 @@ describe('SettingsScreen API token save feedback (Phase F review — Low #4)', (
     );
 
     render(<SettingsScreen />);
-    // fillTokenAndPressSave internally awaits `waitFor(saveApiToken called)` —
-    // the synchronous `expect` below must run AFTER that so saveApiToken's
-    // call count is observable in this tick (Round 1 — WSS→SSE persist ordering).
-    await fillTokenAndPressSave('tok-abc123');
+    const validToken = 'tok-valid-1234567890abcdef';
+    await fillTokenAndPressSave(validToken);
 
-    expect(mocks.saveApiToken).toHaveBeenCalledWith('tok-abc123');
-    // The SecureStore write is still in flight: no "Saved" feedback yet
+    expect(mocks.saveApiToken).toHaveBeenCalledWith(validToken);
+    // The SecureStore write is still in flight: no "Saved" feedback AND no connect() yet (M-2)
     expect(mocks.showToast).not.toHaveBeenCalled();
+    expect(mocks.connect).not.toHaveBeenCalled();
 
     resolveSave();
 
     await waitFor(() => expect(mocks.showToast).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mocks.connect).toHaveBeenCalledTimes(1));
     const [request] = mocks.showToast.mock.calls[0] ?? [];
     expect(request?.type).toBe('success');
     expect(mocks.saveApiToken.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.showToast.mock.invocationCallOrder[0]
     );
+    expect(mocks.saveApiToken.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.connect.mock.invocationCallOrder[0]
+    );
   });
 
-  it('[SaveToken][ErrorFeedback] surfaces an error toast when the SecureStore write fails instead of a false "Saved"', async () => {
+  it('[SaveToken][ErrorFeedback] surfaces an error toast when SecureStore write fails and preserves input (M-2)', async () => {
     mocks.saveApiToken.mockRejectedValueOnce(new Error('securestore write failed'));
 
     render(<SettingsScreen />);
-    fillTokenAndPressSave('tok-broken');
+    const validToken = 'tok-broken-1234567890abcdef';
+    await fillTokenAndPressSave(validToken);
 
     await waitFor(() => expect(mocks.showToast).toHaveBeenCalledTimes(1));
     const [request] = mocks.showToast.mock.calls[0] ?? [];
     expect(request?.type).toBe('error');
+    const input = screen.getByPlaceholderText(TOKEN_INPUT_PLACEHOLDER) as HTMLInputElement;
+    expect(input.value).toBe(validToken);
   });
 
-  it('[SaveToken][FieldReset] clears the write-only token field after the save attempt completes', async () => {
+  it('[SaveToken][Validation][M-4] rejects tokens shorter than 16 chars inline without calling saveApiToken or connect', async () => {
+    render(<SettingsScreen />);
+    const input = screen.getByPlaceholderText(TOKEN_INPUT_PLACEHOLDER);
+    fireEvent.change(input, { target: { value: 'short-tok' } });
+    fireEvent.click(screen.getByText(SAVE_BUTTON_LABEL));
+
+    expect(await screen.findByText('cfgInvalidTokenError')).toBeDefined();
+    expect(mocks.saveApiToken).not.toHaveBeenCalled();
+    expect(mocks.connect).not.toHaveBeenCalled();
+  });
+
+  it('[SaveToken][FieldReset] clears the write-only token field after the save attempt succeeds', async () => {
     mocks.saveApiToken.mockResolvedValue(undefined);
 
     render(<SettingsScreen />);
-    fillTokenAndPressSave('tok-clear-me');
+    await fillTokenAndPressSave('tok-clear-me-1234567890');
 
     await waitFor(() => {
       const input = screen.getByPlaceholderText(TOKEN_INPUT_PLACEHOLDER) as HTMLInputElement;
@@ -247,7 +264,7 @@ describe('SettingsScreen Save & Connect ordering race (Round 1 review — WSS→
     );
 
     render(<SettingsScreen />);
-    fireEvent.change(screen.getByPlaceholderText('e.g. 192.168.1.15:5000'), {
+    fireEvent.change(screen.getByPlaceholderText('e.g. 192.168.1.15:8443'), {
       target: { value: '10.0.0.9:8443' },
     });
     fireEvent.click(screen.getByText(SAVE_BUTTON_LABEL));
@@ -274,10 +291,12 @@ describe('SettingsScreen Save & Connect ordering race (Round 1 review — WSS→
     expect(mocks.updateServerApiConfig.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.connect.mock.invocationCallOrder[0]
     );
-    // The mocked fallback broker host feeds parseServerUrlInput → host override
+    // The mocked fallback broker host + default port feeds parseServerUrlInput → host & port
     expect(mocks.connect).toHaveBeenCalledWith({ host: '192.168.137.1' });
     expect(mocks.updateServerApiConfig).toHaveBeenCalledWith({
+      scheme: 'https',
       serverHost: '192.168.137.1',
+      serverPort: 8443,
     });
   });
 });

@@ -1,6 +1,16 @@
-import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, ScrollView, TextInput, TouchableOpacity } from 'react-native';
-import { useMqtt, DEFAULT_BROKER_CONFIG } from '../context/MqttContext';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  ScrollView,
+  TextInput,
+  TouchableOpacity,
+  Platform,
+} from 'react-native';
+import type { RfidCardView } from '@repo/contracts';
+import { ApiTokenSchema } from '@repo/validators';
+import { useMqtt } from '../context/MqttContext';
 import { useServerApi } from '../context/ServerApiContext';
 import { useTheme } from '../context/ThemeContext';
 import { useI18n } from '../context/I18nContext';
@@ -20,13 +30,26 @@ import {
   type DoorOpenThresholdSec,
   type SoundVolumeLevel,
 } from '../services/appStorage';
-import { parseServerUrlInput, type ServerApiScheme } from '../services/serverApiClient';
+import {
+  DEFAULT_SERVER_PORT,
+  ServerApiClient,
+  ServerApiError,
+  buildServerBaseUrl,
+  formatServerEndpointDisplay,
+  parseQuickSetupPayload,
+  parseServerUrlInput,
+} from '../services/serverApiClient';
 import { TOAST_PRIORITY } from '../services/toastQueue';
 import { AppIcons } from '../components/common/AppIcons';
 import { LiveStatusDot } from '../components/common/LiveStatusDot';
 import { SettingToggleRow, SegmentedPillGroup } from '../components/settings/SettingsControls';
 import { TroubleshootCard } from '../components/settings/TroubleshootCard';
 import { radius, spacing } from '@repo/design-tokens';
+
+type ConnectionTestFeedback = {
+  tone: 'success' | 'warning' | 'error';
+  message: string;
+} | null;
 
 export const SettingsScreen: React.FC = () => {
   const {
@@ -49,23 +72,55 @@ export const SettingsScreen: React.FC = () => {
   } = usePreferences();
   const { triggerFeedback, showToast } = useFeedback();
   const { hasPin, biometricAvailable, biometricEnabled, setBiometricEnabled } = useAuth();
-  const [showPinChange, setShowPinChange] = useState(false);
+  const [pinFormMode, setPinFormMode] = useState<'enroll' | 'change' | null>(null);
   const {
+    client: serverApiClient,
     config: serverApiConfig,
     updateServerApiConfig,
     saveApiToken,
     serverAuthRequired,
+    reportAuthRequired,
   } = useServerApi();
 
-  // Server form state — one merged "Server connection (SSE)" section
-  const [serverUrl, setServerUrl] = useState(serverApiConfig.serverHost ?? brokerConfig.host);
+  // Server form state — displays full host:port so users always see the real target port
+  const [serverUrl, setServerUrl] = useState(() =>
+    formatServerEndpointDisplay(serverApiConfig, brokerConfig.host)
+  );
   const [apiToken, setApiToken] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
+  const [testingConnection, setTestingConnection] = useState(false);
+  const [testFeedback, setTestFeedback] = useState<ConnectionTestFeedback>(null);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showQuickSetup, setShowQuickSetup] = useState(false);
+  const [quickSetupInput, setQuickSetupInput] = useState('');
   const hasStoredApiToken = Boolean(serverApiConfig.authTokenRef);
   const [showGuide, setShowGuide] = useState<boolean>(() => !readGuideDismissedSync());
 
+  // Live RFID whitelist state (replaces hardcoded fake sample cards)
+  const [rfidCards, setRfidCards] = useState<RfidCardView[]>([]);
+  const [rfidStatus, setRfidStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
+  const serverApiClientRef = useRef(serverApiClient);
+  serverApiClientRef.current = serverApiClient;
+  const reportAuthRequiredRef = useRef(reportAuthRequired);
+  reportAuthRequiredRef.current = reportAuthRequired;
+
   useEffect(() => {
-    setServerUrl(serverApiConfig.serverHost ?? brokerConfig.host);
-  }, [serverApiConfig.serverHost, brokerConfig.host]);
+    setServerUrl(
+      formatServerEndpointDisplay(
+        {
+          scheme: serverApiConfig.scheme,
+          serverPort: serverApiConfig.serverPort,
+          serverHost: serverApiConfig.serverHost,
+        },
+        brokerConfig.host
+      )
+    );
+  }, [
+    serverApiConfig.scheme,
+    serverApiConfig.serverPort,
+    serverApiConfig.serverHost,
+    brokerConfig.host,
+  ]);
 
   useEffect(() => {
     let active = true;
@@ -78,6 +133,38 @@ export const SettingsScreen: React.FC = () => {
       active = false;
     };
   }, []);
+
+  const refreshRfidCards = useCallback(() => {
+    const client = serverApiClientRef.current;
+    if (!isConnected || typeof client?.listRfidCards !== 'function') {
+      setRfidCards((prev) => (prev.length === 0 ? prev : []));
+      setRfidStatus((prev) => (prev === 'idle' ? prev : 'idle'));
+      return;
+    }
+    setRfidStatus('loading');
+    void client
+      .listRfidCards()
+      .then((cards) => {
+        setRfidCards(Array.isArray(cards) ? cards : []);
+        setRfidStatus('ready');
+      })
+      .catch((err: unknown) => {
+        if (err instanceof ServerApiError && err.status === 401) {
+          reportAuthRequiredRef.current();
+        }
+        setRfidStatus('error');
+      });
+  }, [
+    isConnected,
+    serverApiConfig.scheme,
+    serverApiConfig.serverPort,
+    serverApiConfig.serverHost,
+    serverApiConfig.authTokenRef,
+  ]);
+
+  useEffect(() => {
+    refreshRfidCards();
+  }, [refreshRfidCards]);
 
   const handleToggleNotif = (key: NotificationBooleanKey) => {
     triggerFeedback('ui_selection');
@@ -123,33 +210,142 @@ export const SettingsScreen: React.FC = () => {
     void saveGuideDismissed(!visible);
   };
 
+  const handleApplyQuickSetup = () => {
+    triggerFeedback('ui_selection');
+    const parsed = parseQuickSetupPayload(quickSetupInput);
+    if (!parsed.valid) {
+      setFormError(
+        parsed.reason === 'invalid_token'
+          ? t('cfgInvalidTokenError')
+          : parsed.reason === 'invalid_url'
+            ? t('cfgInvalidHostError')
+            : t('cfgQuickSetupInvalid')
+      );
+      return;
+    }
+    if (parsed.scheme !== 'https') {
+      setFormError(t('cfgHttpsOnlyError'));
+      return;
+    }
+
+    setFormError(null);
+    setTestFeedback(null);
+    const endpoint = `${parsed.host}:${parsed.port}`;
+    setServerUrl(endpoint);
+    if (parsed.token) {
+      setApiToken(parsed.token);
+    }
+    setQuickSetupInput('');
+    setShowQuickSetup(false);
+    void updateServerApiConfig({
+      scheme: 'https',
+      serverPort: parsed.port,
+      serverHost: parsed.host,
+    });
+    showToast(
+      {
+        type: 'success',
+        priority: TOAST_PRIORITY.ACTION,
+        title: t('cfgQuickSetupAppliedTitle'),
+        description: t('cfgQuickSetupAppliedDesc', { endpoint }),
+        dedupeKey: 'quick-setup-applied',
+        durationMs: 3200,
+      },
+      'always'
+    );
+  };
+
+  const handleTestConnection = () => {
+    if (testingConnection) return;
+    triggerFeedback('ui_selection');
+    const parsed = parseServerUrlInput(serverUrl);
+    if (parsed.invalid || !parsed.host) {
+      setFormError(t('cfgInvalidHostError'));
+      return;
+    }
+    if (parsed.scheme === 'http') {
+      setFormError(t('cfgHttpsOnlyError'));
+      return;
+    }
+    const trimmedToken = apiToken.trim();
+    if (trimmedToken && !ApiTokenSchema.safeParse(trimmedToken).success) {
+      setFormError(t('cfgInvalidTokenError'));
+      return;
+    }
+
+    setFormError(null);
+    setTestingConnection(true);
+    setTestFeedback(null);
+
+    const effectivePort = parsed.port ?? DEFAULT_SERVER_PORT;
+    const probeBaseUrl = buildServerBaseUrl(parsed.host, effectivePort, 'https');
+
+    void (async () => {
+      try {
+        const probeClient = new ServerApiClient({
+          baseUrl: probeBaseUrl,
+          timeoutMs: 5000,
+          authTokenProvider: trimmedToken
+            ? () => trimmedToken
+            : () =>
+                typeof serverApiClient?.getToken === 'function'
+                  ? serverApiClient.getToken()
+                  : null,
+        });
+        await probeClient.checkHealth();
+        try {
+          await probeClient.fetchLogs({ limit: 1 });
+          setTestFeedback({ tone: 'success', message: t('cfgTestOk') });
+        } catch (authErr) {
+          if (authErr instanceof ServerApiError && authErr.status === 401) {
+            setTestFeedback({ tone: 'warning', message: t('cfgTestAuthFail') });
+          } else {
+            setTestFeedback({ tone: 'success', message: t('cfgTestOk') });
+          }
+        }
+      } catch {
+        setTestFeedback({ tone: 'error', message: t('cfgTestUnreachable') });
+      } finally {
+        setTestingConnection(false);
+      }
+    })();
+  };
+
   const handleSaveAndConnect = () => {
     triggerFeedback('ui_primary_action');
     void (async () => {
-      // Paste-friendly: accepts bare host, host:port, or a full URL. The same
-      // host drives both the REST/SSE endpoint and the connection target.
+      // M-1: validate host/URL strictly before mutating stored settings (HTTPS-only).
       const parsed = parseServerUrlInput(serverUrl);
-      // Persist BEFORE connecting: connectInternal re-reads loadServerApiConfig()
-      // from AsyncStorage, so awaiting the write guarantees the first connect
-      // (and ServerStreamClient's fixed per-session URL) uses the new endpoint
-      // instead of the previous session's host/scheme/port.
-      await updateServerApiConfig({
-        ...(parsed.host ? { serverHost: parsed.host } : {}),
-        ...(parsed.port !== undefined ? { serverPort: parsed.port } : {}),
-        ...(parsed.scheme ? { scheme: parsed.scheme } : {}),
-      });
-      if (parsed.host) {
-        connect({ host: parsed.host });
-      } else {
-        connect();
+      if (parsed.invalid || !parsed.host) {
+        setFormError(t('cfgInvalidHostError'));
+        return;
+      }
+      if (parsed.scheme === 'http') {
+        setFormError(t('cfgHttpsOnlyError'));
+        return;
       }
 
-      // Write-only token field: non-empty input replaces the SecureStore secret.
-      // The "Saved" confirmation fires only AFTER the SecureStore write succeeds;
-      // a failed write surfaces an explicit error toast (previous ref stays active).
-      if (apiToken.trim()) {
+      // M-4: validate non-empty API token against ApiTokenSchema (>=16 printable chars).
+      const trimmedToken = apiToken.trim();
+      if (trimmedToken && !ApiTokenSchema.safeParse(trimmedToken).success) {
+        setFormError(t('cfgInvalidTokenError'));
+        return;
+      }
+      setFormError(null);
+      setTestFeedback(null);
+
+      // Persist endpoint BEFORE connecting so loadServerApiConfig() sees the new target.
+      await updateServerApiConfig({
+        serverHost: parsed.host,
+        serverPort: parsed.port ?? DEFAULT_SERVER_PORT,
+        scheme: 'https',
+      });
+
+      // M-2: save the new API token BEFORE calling connect() so the very first
+      // SSE stream handshake already carries the new Bearer token (no 401 trap).
+      if (trimmedToken) {
         try {
-          await saveApiToken(apiToken);
+          await saveApiToken(trimmedToken);
           showToast(
             {
               type: 'success',
@@ -161,6 +357,7 @@ export const SettingsScreen: React.FC = () => {
             },
             'always'
           );
+          setApiToken('');
         } catch {
           showToast(
             {
@@ -173,9 +370,12 @@ export const SettingsScreen: React.FC = () => {
             },
             'always'
           );
+          // Do NOT clear apiToken or fire a doomed connect when SecureStore failed.
+          return;
         }
-        setApiToken('');
       }
+
+      connect({ host: parsed.host });
     })();
   };
 
@@ -203,7 +403,7 @@ export const SettingsScreen: React.FC = () => {
     label: `${sec}s`,
   }));
 
-  const volumeOptions: ReadonlyArray<{ key: SoundVolumeLevel; label: string }> = [
+  const volumeOptions: readonly { key: SoundVolumeLevel; label: string }[] = [
     { key: 'subtle', label: t('volSubtle') },
     { key: 'normal', label: t('volNormal') },
     { key: 'loud', label: t('volLoud') },
@@ -224,7 +424,26 @@ export const SettingsScreen: React.FC = () => {
           </Text>
         </View>
 
-        {/* Section 1: Server connection (SSE) — endpoint + Bearer token */}
+        {/* H-2: Explicit Web Demo storage banner */}
+        {Platform.OS === 'web' ? (
+          <View
+            style={[
+              styles.warningBanner,
+              {
+                backgroundColor: isDarkMode
+                  ? 'rgba(245, 158, 11, 0.14)'
+                  : 'rgba(245, 158, 11, 0.08)',
+                borderColor: 'rgba(245, 158, 11, 0.35)',
+              },
+            ]}
+          >
+            <Text style={[styles.warningBannerText, { color: isDarkMode ? '#FBBF24' : '#B45309' }]}>
+              {t('webDemoStorageWarning')}
+            </Text>
+          </View>
+        ) : null}
+
+        {/* Section 1: Smart Home Server Connection (Beginner-First) */}
         <View style={[styles.sectionCard, cardSurfaceStyle]}>
           <View style={styles.cardHeader}>
             <View style={styles.cardHeaderTitleRow}>
@@ -233,40 +452,57 @@ export const SettingsScreen: React.FC = () => {
                 {t('cfgHeader')}
               </Text>
             </View>
-            <View
-              style={[
-                styles.statusPill,
-                {
-                  backgroundColor: isDarkMode ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.04)',
-                },
-              ]}
-            >
-              <LiveStatusDot
-                status={
-                  isConnected ? 'online' : brokerStatus === 'CONNECTING' ? 'warning' : 'offline'
-                }
-                size={8}
-              />
-              <Text
+            <View style={styles.statusBadgeRow}>
+              <View
                 style={[
-                  styles.statusPillText,
+                  styles.statusPill,
                   {
-                    color: isConnected
-                      ? '#6ae6bd'
-                      : brokerStatus === 'CONNECTING'
-                        ? '#F59E0B'
-                        : '#f58f8f',
+                    backgroundColor: isDarkMode
+                      ? 'rgba(255, 255, 255, 0.06)'
+                      : 'rgba(0, 0, 0, 0.04)',
                   },
                 ]}
               >
-                {isNetworkOffline
-                  ? t('statusPausedOffline')
-                  : brokerStatus === 'CONNECTING'
-                    ? t('statusConnecting')
-                    : isConnected
-                      ? t('statusOnline')
-                      : t('statusOffline')}
-              </Text>
+                <LiveStatusDot
+                  status={
+                    isConnected ? 'online' : brokerStatus === 'CONNECTING' ? 'warning' : 'offline'
+                  }
+                  size={8}
+                />
+                <Text
+                  style={[
+                    styles.statusPillText,
+                    {
+                      color: isConnected
+                        ? '#6ae6bd'
+                        : brokerStatus === 'CONNECTING'
+                          ? '#F59E0B'
+                          : '#f58f8f',
+                    },
+                  ]}
+                >
+                  {isNetworkOffline
+                    ? t('statusPausedOffline')
+                    : brokerStatus === 'CONNECTING'
+                      ? t('statusConnecting')
+                      : isConnected
+                        ? t('statusOnline')
+                        : t('statusOffline')}
+                </Text>
+              </View>
+
+              <View
+                style={[
+                  styles.statusPill,
+                  {
+                    backgroundColor: 'rgba(16, 185, 129, 0.14)',
+                  },
+                ]}
+              >
+                <Text style={[styles.statusPillText, { color: '#10B981' }]}>
+                  {t('transportSecureBadge')}
+                </Text>
+              </View>
             </View>
           </View>
 
@@ -291,6 +527,64 @@ export const SettingsScreen: React.FC = () => {
             </View>
           )}
 
+          {/* 1-Paste Demo Quick Setup */}
+          <View style={styles.quickSetupBlock}>
+            <TouchableOpacity
+              style={styles.quickSetupToggleRow}
+              onPress={() => {
+                triggerFeedback('ui_selection');
+                setShowQuickSetup((prev) => !prev);
+              }}
+              activeOpacity={0.75}
+              testID="quickSetupToggle"
+            >
+              <Text style={styles.quickSetupToggleText}>
+                {showQuickSetup ? '▼ ' : '▶ '}
+                {t('cfgQuickSetupToggle')}
+              </Text>
+            </TouchableOpacity>
+            {showQuickSetup ? (
+              <View style={styles.quickSetupBody}>
+                <Text style={[styles.inputHint, { color: theme.textMuted, marginTop: 0 }]}>
+                  {t('cfgQuickSetupHint')}
+                </Text>
+                <View style={styles.quickSetupInputRow}>
+                  <TextInput
+                    style={[...inputStyle, { flex: 1 }]}
+                    value={quickSetupInput}
+                    onChangeText={(val) => {
+                      setQuickSetupInput(val);
+                      if (formError) setFormError(null);
+                    }}
+                    secureTextEntry
+                    placeholder={t('cfgQuickSetupPlaceholder')}
+                    placeholderTextColor={theme.textMuted}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    testID="quickSetupInput"
+                  />
+                  <TouchableOpacity
+                    style={[
+                      styles.secondaryBtn,
+                      {
+                        paddingHorizontal: 14,
+                        backgroundColor: 'rgba(37, 99, 235, 0.14)',
+                        borderColor: 'rgba(37, 99, 235, 0.35)',
+                      },
+                    ]}
+                    onPress={handleApplyQuickSetup}
+                    activeOpacity={0.8}
+                    testID="btnApplyQuickSetup"
+                  >
+                    <Text style={[styles.secondaryBtnText, { color: '#2563EB' }]}>
+                      {t('cfgQuickSetupApplyBtn')}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            ) : null}
+          </View>
+
           <View style={styles.formGroup}>
             <Text style={[styles.inputLabel, { color: theme.textSecondary }]}>
               {t('cfgHostLabel')}
@@ -298,27 +592,17 @@ export const SettingsScreen: React.FC = () => {
             <TextInput
               style={inputStyle}
               value={serverUrl}
-              onChangeText={setServerUrl}
-              placeholder="e.g. 192.168.1.15:5000"
+              onChangeText={(val) => {
+                setServerUrl(val);
+                if (formError) setFormError(null);
+              }}
+              placeholder="e.g. 192.168.1.15:8443"
               placeholderTextColor={theme.textMuted}
               autoCapitalize="none"
               autoCorrect={false}
             />
             <Text style={[styles.inputHint, { color: theme.textMuted }]}>{t('cfgServerHint')}</Text>
           </View>
-
-          <SegmentedPillGroup
-            title={t('cfgServerSchemeLabel')}
-            options={[
-              { key: 'http' as ServerApiScheme, label: t('cfgServerSchemeHttp') },
-              { key: 'https' as ServerApiScheme, label: t('cfgServerSchemeHttps') },
-            ]}
-            selected={serverApiConfig.scheme}
-            onSelect={(scheme) => {
-              triggerFeedback('ui_selection');
-              void updateServerApiConfig({ scheme });
-            }}
-          />
 
           <View style={styles.formGroup}>
             <Text style={[styles.inputLabel, { color: theme.textSecondary }]}>
@@ -327,14 +611,68 @@ export const SettingsScreen: React.FC = () => {
             <TextInput
               style={inputStyle}
               value={apiToken}
-              onChangeText={setApiToken}
+              onChangeText={(val) => {
+                setApiToken(val);
+                if (formError) setFormError(null);
+              }}
               secureTextEntry
               placeholder={hasStoredApiToken ? t('cfgApiTokenSavedPlaceholder') : ''}
               placeholderTextColor={theme.textMuted}
               autoCapitalize="none"
               autoCorrect={false}
             />
+            <Text style={[styles.inputHint, { color: theme.textMuted }]}>{t('cfgTokenHint')}</Text>
           </View>
+
+          {formError ? (
+            <Text style={styles.inlineErrorText} testID="settingsFormError">
+              {formError}
+            </Text>
+          ) : null}
+
+          {testFeedback ? (
+            <View
+              style={[
+                styles.testFeedbackBox,
+                {
+                  borderColor:
+                    testFeedback.tone === 'success'
+                      ? 'rgba(16, 185, 129, 0.4)'
+                      : testFeedback.tone === 'warning'
+                        ? 'rgba(245, 158, 11, 0.4)'
+                        : 'rgba(239, 68, 68, 0.4)',
+                  backgroundColor:
+                    testFeedback.tone === 'success'
+                      ? 'rgba(16, 185, 129, 0.1)'
+                      : testFeedback.tone === 'warning'
+                        ? 'rgba(245, 158, 11, 0.1)'
+                        : 'rgba(239, 68, 68, 0.1)',
+                },
+              ]}
+              testID="connectionTestFeedback"
+            >
+              <Text
+                style={[
+                  styles.testFeedbackText,
+                  {
+                    color:
+                      testFeedback.tone === 'success'
+                        ? '#10B981'
+                        : testFeedback.tone === 'warning'
+                          ? '#D97706'
+                          : '#EF4444',
+                  },
+                ]}
+              >
+                {testFeedback.message}
+              </Text>
+              {testFeedback.tone === 'error' ? (
+                <Text style={[styles.inputHint, { color: theme.textSecondary, marginTop: 4 }]}>
+                  {t('cfgTlsHelpHint')}
+                </Text>
+              ) : null}
+            </View>
+          ) : null}
 
           <View style={styles.actionBtnRow}>
             <TouchableOpacity
@@ -352,6 +690,29 @@ export const SettingsScreen: React.FC = () => {
               <AppIcons.Refresh size={16} color={isDarkMode ? '#111216' : '#FFFFFF'} />
               <Text style={[styles.primaryBtnText, { color: isDarkMode ? '#111216' : '#FFFFFF' }]}>
                 {t('btnSaveConnect')}
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[
+                styles.secondaryBtn,
+                {
+                  flex: 1,
+                  backgroundColor: isDarkMode
+                    ? 'rgba(255, 255, 255, 0.08)'
+                    : 'rgba(0, 0, 0, 0.05)',
+                  borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.15)' : 'rgba(0, 0, 0, 0.12)',
+                },
+              ]}
+              onPress={handleTestConnection}
+              disabled={testingConnection}
+              activeOpacity={0.8}
+              testID="btnTestConnection"
+            >
+              <Text
+                style={[styles.secondaryBtnText, { color: isDarkMode ? '#FFFFFF' : '#111216' }]}
+              >
+                {testingConnection ? t('cfgTestingBtn') : t('cfgTestBtn')}
               </Text>
             </TouchableOpacity>
 
@@ -380,7 +741,7 @@ export const SettingsScreen: React.FC = () => {
           </View>
         </View>
 
-        {/* Section 2: App Security — PIN + biometric unlock (Phase 5G — Task G2) */}
+        {/* Section 2: App Security — PIN + biometric unlock */}
         <View style={[styles.sectionCard, cardSurfaceStyle]}>
           <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>
             {t('securityHeader')}
@@ -391,19 +752,22 @@ export const SettingsScreen: React.FC = () => {
             {hasPin ? t('securityPinSetLabel') : t('securityPinMissingLabel')}
           </Text>
 
-          {showPinChange ? (
+          {pinFormMode !== null ? (
             <PinEnrollmentForm
-              mode={hasPin ? 'change' : 'enroll'}
+              mode={pinFormMode}
               onDone={(enrolled) => {
-                setShowPinChange(false);
+                const completedMode = pinFormMode;
+                setPinFormMode(null);
                 if (enrolled) {
                   triggerFeedback('gateway_unlock');
                   showToast({
                     type: 'success',
-                    // Phase G H2: with an existing PIN the form verified the
-                    // current one first — report it as a CHANGE, not a first set.
-                    title: t(hasPin ? 'securityChangePinBtn' : 'authSetPinTitle'),
-                    description: t(hasPin ? 'securityPinChangedLabel' : 'securityPinSetLabel'),
+                    title: t(
+                      completedMode === 'change' ? 'securityChangePinBtn' : 'authSetPinTitle'
+                    ),
+                    description: t(
+                      completedMode === 'change' ? 'securityPinChangedLabel' : 'securityPinSetLabel'
+                    ),
                     priority: TOAST_PRIORITY.ACTION,
                   });
                 }
@@ -418,7 +782,7 @@ export const SettingsScreen: React.FC = () => {
                   borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.15)' : 'rgba(0, 0, 0, 0.12)',
                 },
               ]}
-              onPress={() => setShowPinChange(true)}
+              onPress={() => setPinFormMode(hasPin ? 'change' : 'enroll')}
               activeOpacity={0.8}
             >
               <Text
@@ -465,7 +829,7 @@ export const SettingsScreen: React.FC = () => {
           </TouchableOpacity>
         )}
 
-        {/* Section 3: Notification Strategy (All 8 Options + Configurable Door Open Threshold) */}
+        {/* Section 4: Notification Strategy */}
         <View style={[styles.sectionCard, cardSurfaceStyle]}>
           <Text
             style={[styles.sectionTitle, { color: theme.textPrimary, marginBottom: spacing.md }]}
@@ -558,7 +922,7 @@ export const SettingsScreen: React.FC = () => {
           </TouchableOpacity>
         </View>
 
-        {/* Section 4: Sound Effects & Tactile Haptics (Sensory UX) */}
+        {/* Section 5: Sound Effects & Tactile Haptics (Sensory UX) */}
         <View style={[styles.sectionCard, cardSurfaceStyle]}>
           <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>
             {t('sensoryHeader')}
@@ -599,40 +963,89 @@ export const SettingsScreen: React.FC = () => {
           />
         </View>
 
-        {/* Section 5: Authorized RFID Whitelist */}
-        <View style={[styles.sectionCard, cardSurfaceStyle]}>
-          <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>
-            {t('whitelistHeader')}
-          </Text>
-          <Text
-            style={[styles.sectionSub, { color: theme.textSecondary, marginBottom: spacing.md }]}
-          >
-            {t('whitelistDesc')}
-          </Text>
-
-          <View style={styles.whitelistItem}>
-            <AppIcons.RfidCard size={20} color="#10B981" />
-            <View style={styles.whitelistInfo}>
-              <Text style={[styles.whitelistLabel, { color: theme.textPrimary }]}>
-                {t('wlMasterLabel')}
+        {/* Section 6: Live Authorized RFID Whitelist (/api/rfid) */}
+        <View style={[styles.sectionCard, cardSurfaceStyle]} testID="rfidWhitelistSection">
+          <View style={styles.whitelistHeaderRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>
+                {t('whitelistHeader')}
               </Text>
-              <Text style={styles.whitelistUid}>C4 4E 03 07 (Master Card • rules.json)</Text>
+              <Text style={[styles.sectionSub, { color: theme.textSecondary }]}>
+                {t('whitelistDesc')}
+              </Text>
             </View>
+            {isConnected ? (
+              <TouchableOpacity
+                style={styles.refreshChip}
+                onPress={refreshRfidCards}
+                activeOpacity={0.75}
+              >
+                <Text style={styles.refreshChipText}>{t('whitelistRefreshBtn')}</Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
 
-          <View style={styles.whitelistItem}>
-            <AppIcons.RfidCard size={20} color="#919294" />
-            <View style={styles.whitelistInfo}>
-              <Text style={[styles.whitelistLabel, { color: theme.textPrimary }]}>
-                {t('wlMemberLabel')}
-              </Text>
-              <Text style={styles.whitelistUid}>A1 B2 C3 D4 (Family Member)</Text>
-            </View>
-          </View>
+          {!isConnected ? (
+            <Text style={[styles.whitelistPlaceholder, { color: theme.textSecondary }]}>
+              {t('whitelistOffline')}
+            </Text>
+          ) : rfidStatus === 'loading' ? (
+            <Text style={[styles.whitelistPlaceholder, { color: theme.textSecondary }]}>
+              {t('whitelistLoading')}
+            </Text>
+          ) : rfidStatus === 'error' ? (
+            <Text style={[styles.whitelistPlaceholder, { color: '#EF4444' }]}>
+              {t('whitelistError')}
+            </Text>
+          ) : rfidCards.length === 0 ? (
+            <Text style={[styles.whitelistPlaceholder, { color: theme.textSecondary }]}>
+              {t('whitelistEmpty')}
+            </Text>
+          ) : (
+            rfidCards.map((card) => (
+              <View key={card.uid} style={styles.whitelistItem}>
+                <AppIcons.RfidCard size={20} color={card.isActive ? '#10B981' : '#94A3B8'} />
+                <View style={styles.whitelistInfo}>
+                  <Text style={[styles.whitelistLabel, { color: theme.textPrimary }]}>
+                    {card.cardName}
+                    {card.ownerName ? ` · ${card.ownerName}` : ''}
+                  </Text>
+                  <Text style={styles.whitelistUid}>
+                    {card.uid} · {card.isActive ? t('whitelistActive') : t('whitelistInactive')}
+                  </Text>
+                </View>
+              </View>
+            ))
+          )}
+
+          <Text style={[styles.inputHint, { color: theme.textMuted, marginTop: spacing.xs }]}>
+            {t('whitelistSyncNote')}
+          </Text>
         </View>
 
-        {/* Section 6: Connection Diagnostics & Troubleshoot (Decision 4A) */}
-        <TroubleshootCard />
+        {/* Section 7: Progressive Disclosure — Advanced & Technical Diagnostics */}
+        <TouchableOpacity
+          style={[styles.advancedToggle, cardSurfaceStyle]}
+          onPress={() => {
+            triggerFeedback('ui_selection');
+            setShowAdvanced((prev) => !prev);
+          }}
+          activeOpacity={0.8}
+          testID="advancedDiagnosticsToggle"
+        >
+          <Text style={[styles.advancedToggleText, { color: theme.textPrimary }]}>
+            {t('cfgAdvancedToggle')}
+          </Text>
+          <Text style={[styles.advancedChevron, { color: theme.textSecondary }]}>
+            {showAdvanced ? '▲' : '▼'}
+          </Text>
+        </TouchableOpacity>
+
+        {showAdvanced ? (
+          <View style={styles.advancedContent}>
+            <TroubleshootCard />
+          </View>
+        ) : null}
       </ScrollView>
     </View>
   );
@@ -680,6 +1093,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
+  statusBadgeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
   sectionTitle: {
     fontSize: 15,
     fontWeight: '700',
@@ -700,8 +1118,55 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '800',
   },
+  warningBanner: {
+    borderRadius: radius.md,
+    borderWidth: 1,
+    padding: spacing.sm + 2,
+  },
+  warningBannerText: {
+    fontSize: 11.5,
+    lineHeight: 16,
+    fontWeight: '600',
+  },
+  authRequiredBanner: {
+    borderRadius: radius.md,
+    borderWidth: 1,
+    padding: spacing.sm + 2,
+    marginBottom: spacing.sm,
+  },
+  authRequiredTitle: {
+    fontSize: 12,
+    fontWeight: '800',
+    marginBottom: 2,
+  },
+  authRequiredDesc: {
+    fontSize: 11,
+    lineHeight: 15,
+  },
   formGroup: {
     marginBottom: spacing.sm + 2,
+  },
+  quickSetupBlock: {
+    marginTop: spacing.xs,
+    marginBottom: spacing.sm,
+  },
+  quickSetupToggleRow: {
+    alignSelf: 'flex-start',
+    paddingVertical: 4,
+  },
+  quickSetupToggleText: {
+    color: '#2563EB',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  quickSetupBody: {
+    marginTop: spacing.xs,
+    gap: spacing.xs,
+  },
+  quickSetupInputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
   },
   inputLabel: {
     fontSize: 11,
@@ -712,6 +1177,22 @@ const styles = StyleSheet.create({
     fontSize: 10,
     lineHeight: 14,
     marginTop: 4,
+  },
+  inlineErrorText: {
+    color: '#EF4444',
+    fontSize: 12,
+    fontWeight: '700',
+    marginBottom: spacing.sm,
+  },
+  testFeedbackBox: {
+    borderRadius: radius.md,
+    borderWidth: 1,
+    padding: spacing.sm,
+    marginBottom: spacing.sm,
+  },
+  testFeedbackText: {
+    fontSize: 12,
+    fontWeight: '700',
   },
   textInput: {
     borderRadius: radius.md,
@@ -743,11 +1224,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 12,
+    paddingHorizontal: 8,
     borderRadius: radius.lg,
     borderWidth: 1,
   },
   secondaryBtnText: {
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '700',
   },
   guideCard: {
@@ -800,46 +1282,72 @@ const styles = StyleSheet.create({
     borderRadius: radius.lg,
     borderWidth: 1,
     alignItems: 'center',
-    justifyContent: 'center',
   },
   testNotifBtnText: {
     color: '#2563EB',
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '700',
+  },
+  whitelistHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: spacing.sm,
+    gap: 8,
+  },
+  refreshChip: {
+    backgroundColor: 'rgba(37, 99, 235, 0.12)',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radius.full,
+  },
+  refreshChipText: {
+    color: '#2563EB',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  whitelistPlaceholder: {
+    fontSize: 12,
+    lineHeight: 17,
+    marginVertical: spacing.xs,
   },
   whitelistItem: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    gap: 10,
     paddingVertical: 8,
   },
   whitelistInfo: {
     flex: 1,
   },
   whitelistLabel: {
-    fontSize: 12,
-    fontWeight: '600',
+    fontSize: 13,
+    fontWeight: '700',
   },
   whitelistUid: {
-    fontSize: 13,
+    fontSize: 11,
     fontFamily: 'monospace',
-    fontWeight: '700',
-    color: '#10B981',
-    marginTop: 1,
+    color: '#64748B',
+    marginTop: 2,
   },
-  authRequiredBanner: {
-    borderRadius: radius.md,
+  advancedToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: spacing.md,
+    paddingVertical: 14,
+    borderRadius: radius.xl,
     borderWidth: 1,
-    padding: spacing.sm,
-    marginBottom: spacing.sm,
   },
-  authRequiredTitle: {
+  advancedToggleText: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  advancedChevron: {
     fontSize: 12,
     fontWeight: '800',
   },
-  authRequiredDesc: {
-    fontSize: 11,
-    lineHeight: 15,
-    marginTop: 2,
+  advancedContent: {
+    gap: spacing.md,
   },
 });

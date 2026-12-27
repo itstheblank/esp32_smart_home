@@ -54,19 +54,17 @@ RfidReaderEventData RfidReader::loop()
     return event;
   }
 
-  // Low (Phase 5H review): a corrupted anti-collision sequence can return
-  // STATUS_OK with an empty UID. Fail closed here instead of emitting a
-  // tagId:"" REPLAY_WINDOW log below; halt the card so it is not re-read.
-  if (reader.uid.size == 0)
+  // Reject empty or oversized (>8-byte) UIDs instead of silently truncating.
+  if (reader.uid.size == 0 || reader.uid.size > sizeof(event.tagId))
   {
-    Serial.println("=> RC522 PICC_Select returned an empty UID; ignoring tag");
+    Serial.printf("=> RC522 rejected invalid UID length (%u bytes); ignoring tag\n", reader.uid.size);
     reader.PICC_HaltA();
     reader.PCD_StopCrypto1();
     return event; // NONE
   }
 
   event.event = RfidReaderEvent::RFID_TAG_DETECTED;
-  event.tagLen = reader.uid.size < sizeof(event.tagId) ? reader.uid.size : sizeof(event.tagId);
+  event.tagLen = reader.uid.size;
   memcpy(event.tagId, reader.uid.uidByte, event.tagLen);
   event.authorized = rfid_is_uid_allowed(event.tagId, event.tagLen, RFID_ALLOWED_UIDS, RFID_ALLOWED_UID_COUNT);
 
@@ -88,7 +86,8 @@ RfidReaderEventData RfidReader::loop()
   }
   if (!rfid_should_accept(uidHex, lastUidHex, lastAcceptedMs, now, RFID_RETRY_DENY_MS))
   {
-    Serial.printf("=> RFID replay denied (%s re-presented within %lu ms window)\n", uidHex, RFID_RETRY_DENY_MS);
+    // Omit raw UID hex from Serial logs to avoid leaking card UIDs over UART.
+    Serial.printf("=> RFID replay denied (%u bytes within %lu ms window)\n", event.tagLen, RFID_RETRY_DENY_MS);
     LogService::instance().logRfid(id, event.tagId, event.tagLen, false, "REPLAY_WINDOW");
 
     reader.PICC_HaltA();
@@ -100,10 +99,14 @@ RfidReaderEventData RfidReader::loop()
     return denied;
   }
 
-  // Accepted through the replay gate: remember UID + time for the next check.
-  strncpy(lastUidHex, uidHex, sizeof(lastUidHex) - 1);
-  lastUidHex[sizeof(lastUidHex) - 1] = '\0';
-  lastAcceptedMs = now;
+  // Only authorized reads update the replay window slot so unauthorized card
+  // taps cannot evict an active authorized card's 10s replay window.
+  if (event.authorized)
+  {
+    strncpy(lastUidHex, uidHex, sizeof(lastUidHex) - 1);
+    lastUidHex[sizeof(lastUidHex) - 1] = '\0';
+    lastAcceptedMs = now;
+  }
 
   Serial.printf("=> RFID tag read (%u bytes, %s)\n", event.tagLen, event.authorized ? "GRANTED" : "DENIED");
 

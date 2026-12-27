@@ -87,7 +87,8 @@ describe('Screen Definitions & Full App Render Verification', () => {
       </TestWrapper>
     );
     expect(html).toContain('Xin chào Limi');
-    expect(html).toContain('+35%');
+    expect(html).toContain('Năng Lượng Chiếu Sáng (24h)');
+    expect(html).not.toContain('+35%');
     expect(html).toContain('Đèn Chiếu Sáng');
     expect(html).toContain('Cửa Thông Minh');
     // Hardware pin labels must match docs/contracts/pin-contract.md
@@ -158,38 +159,37 @@ describe('Screen Definitions & Full App Render Verification', () => {
     expect(enHtml).toContain('Card UID: C44E0307 scanned — Result: GRANTED');
   });
 
-  it('renders SettingsScreen with all 8 notification controls, configurable door threshold, sensory UX card, test button, and real master UID', () => {
+  it('renders SettingsScreen in Secure-Only HTTPS mode, live RFID section (no fake UIDs), notifications, sensory UX, and collapsible diagnostics', () => {
     const html = renderToStaticMarkup(
       <TestWrapper>
         <SettingsScreen />
       </TestWrapper>
     );
     expect(html).toContain('Cài Đặt Hệ Thống');
-    expect(html).toContain('Kết Nối Máy Chủ (SSE)');
-    // Previously missing 3 notification switches + configurable 30s/60s/120s threshold + test button
+    expect(html).toContain('Kết Nối Máy Chủ Nhà Thông Minh');
+    expect(html).toContain('HTTPS (Bảo mật)');
+    expect(html).not.toContain('Nội bộ Lab (HTTP :5000)');
     expect(html).toContain('Thông báo Xác nhận An toàn');
-    expect(html).toContain('Thông báo Kết Nối Broker MQTT');
+    expect(html).toContain('Thông báo Kết Nối Máy Chủ');
     expect(html).toContain('Cảnh báo Cửa mở lâu');
     expect(html).toContain('30s');
     expect(html).toContain('60s');
     expect(html).toContain('120s');
     expect(html).toContain('Bắn Thông Báo Thử');
-    // New Sensory UX configuration section
+    // Sensory UX configuration section
     expect(html).toContain('Âm Thanh &amp; Phản Hồi Xúc Giác');
     expect(html).toContain('Phản hồi rung (Haptics)');
     expect(html).toContain('Âm thanh trạng thái &amp; cảnh báo');
-    // Synced with live server/data/rules.json master card
-    expect(html).toContain('C4 4E 03 07');
-    // Slice 5 Troubleshoot & Diagnostics card (Decision 4A)
-    expect(html).toContain('Chẩn Đoán &amp; Khắc Phục Sự Cố');
-    expect(html).toContain('Phiên Client ID');
-    expect(html).toContain('Sao chép JSON chẩn đoán');
-    // Merged SSE connection section: endpoint URL + scheme pills + masked token + Save & Connect
-    expect(html).toContain('Địa chỉ IP / Host Máy chủ');
-    expect(html).toContain('Nhập URL đầy đủ');
-    expect(html).toContain('Giao thức:');
-    expect(html).toContain('API Token (Bearer)');
+    // Live RFID section — no hardcoded fake UIDs when disconnected
+    expect(html).toContain('Quản Lý Thẻ RFID Hợp Lệ');
+    expect(html).not.toContain('C4 4E 03 07');
+    expect(html).not.toContain('A1 B2 C3 D4');
+    // Progressive disclosure for technical diagnostics
+    expect(html).toContain('Cài đặt nâng cao &amp; Chẩn đoán kỹ thuật');
+    expect(html).toContain('Địa chỉ Máy chủ');
+    expect(html).toContain('Mã truy cập (API Token)');
     expect(html).toContain('Lưu &amp; Kết Nối');
+    expect(html).toContain('Kiểm Tra Kết Nối');
   });
 
   it('AppErrorBoundary captures render errors via getDerivedStateFromError and renders bilingual recovery UI', async () => {

@@ -11,12 +11,14 @@ import {
   DEFAULT_SERVER_API_CONFIG,
   loadBrokerConfig,
   loadServerApiConfig,
+  migrateSecretsToSecureStorage,
   readBrokerConfigSync,
   readServerApiConfigSync,
   sanitizeServerApiConfig,
   saveServerApiConfig,
   type PersistedServerApiConfig,
 } from '../services/appStorage';
+import { ApiTokenSchema } from '@repo/validators';
 import { ServerApiClient, resolveServerApiBaseUrl } from '../services/serverApiClient';
 import { SECURE_KEYS, isSecureKey, secureGetItem, secureSetItem } from '../services/secureStorage';
 
@@ -63,12 +65,17 @@ export const ServerApiProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     readBrokerConfigSync({ host: BROKER_HOST_FALLBACK, clientId: '' }).host
   );
 
-  // Async restore for Native (web hydrates synchronously above)
+  // Async restore for Native (web hydrates synchronously above).
+  // M-5: await legacy secret migration BEFORE loading the server config so
+  // upgraded installs never fire an initial unauthenticated request.
   useEffect(() => {
     let active = true;
-    loadServerApiConfig().then((saved) => {
-      if (active) setConfig(saved);
-    });
+    void migrateSecretsToSecureStorage()
+      .catch(() => undefined)
+      .then(() => loadServerApiConfig())
+      .then((saved) => {
+        if (active) setConfig(saved);
+      });
     loadBrokerConfig({ host: BROKER_HOST_FALLBACK, clientId: '' }).then((saved) => {
       if (active) setBrokerFallbackHost(saved.host);
     });
@@ -119,6 +126,11 @@ export const ServerApiProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     async (token: string) => {
       const trimmed = token.trim();
       if (!trimmed) return;
+      // M-4: enforce ApiTokenSchema (>=16 printable non-whitespace chars).
+      const parsed = ApiTokenSchema.safeParse(trimmed);
+      if (!parsed.success) {
+        throw new Error(parsed.error.issues[0]?.message ?? 'Invalid API token');
+      }
       await secureSetItem(SECURE_KEYS.SERVER_API_TOKEN, trimmed);
       // Await the ref persist so the storage write lands before callers toast
       // success or trigger a connect that re-reads the config.

@@ -71,8 +71,8 @@ export interface AuthContextValue {
    * and NEVER resets the brute-force lockout.
    */
   changePin(oldPin: string, newPin: string): Promise<boolean>;
-  /** Removes the PIN entirely (SecureStore only). */
-  clearPin(): Promise<void>;
+  /** Removes the PIN after verifying the current PIN (M-6: fail-closed). */
+  clearPin(currentPin: string): Promise<boolean>;
   /** Verifies a PIN attempt; records lockout failures, resets on success. */
   verifyPin(pin: string, nowMs?: number): Promise<boolean>;
   setBiometricEnabled(enabled: boolean): void;
@@ -112,6 +112,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const authReadyWaitersRef = useRef<(() => void)[]>([]);
   const promptResolverRef = useRef<((unlocked: boolean) => void) | null>(null);
   const pendingUnlockRef = useRef<Promise<boolean> | null>(null);
+  // M-3: serialize PIN verification/change operations so concurrent async
+  // bridge calls cannot race past the 5-attempt lockout threshold.
+  const pinOpInFlightRef = useRef(false);
 
   const whenAuthReady = useCallback((): Promise<void> => {
     const ready = authReadyPromiseRef.current;
@@ -203,40 +206,73 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!hasPinRef.current) return false;
       if (!PinSchema.safeParse(oldPin).success) return false;
       if (!PinSchema.safeParse(newPin).success) return false;
-      const nowMs = Date.now();
-      // Fail-closed: no credential mutation while the lockout window is active.
-      if (!canAttempt(lockoutRef.current, nowMs)) {
-        setLastVerifyFailed(true);
-        return false;
+      if (pinOpInFlightRef.current) return false;
+      pinOpInFlightRef.current = true;
+      try {
+        const nowMs = Date.now();
+        // Fail-closed: no credential mutation while the lockout window is active.
+        if (!canAttempt(lockoutRef.current, nowMs)) {
+          setLastVerifyFailed(true);
+          return false;
+        }
+        const credential = parsePinCredential(await secureGetItem(SECURE_KEYS.AUTH_PIN_CREDENTIAL));
+        if (!credential) return false;
+        const oldOk = await verifyPinHashAsync(oldPin, credential.salt, credential.hash);
+        if (!oldOk) {
+          // A wrong current PIN is a brute-force attempt: same bookkeeping as verifyPin.
+          applyLockout(recordFailure(lockoutRef.current, nowMs));
+          persistLockout(lockoutRef.current);
+          setLastVerifyFailed(true);
+          return false;
+        }
+        const salt = await generateSaltHex(16);
+        const hash = await hashPinAsync(newPin, salt);
+        await writePinCredential({ salt, hash });
+        // Intentionally NOT resetting the lockout: changing the PIN must never
+        // clear brute-force bookkeeping (Phase G H2).
+        setLastVerifyFailed(false);
+        return true;
+      } finally {
+        pinOpInFlightRef.current = false;
       }
-      const credential = parsePinCredential(await secureGetItem(SECURE_KEYS.AUTH_PIN_CREDENTIAL));
-      if (!credential) return false;
-      const oldOk = await verifyPinHashAsync(oldPin, credential.salt, credential.hash);
-      if (!oldOk) {
-        // A wrong current PIN is a brute-force attempt: same bookkeeping as verifyPin.
-        applyLockout(recordFailure(lockoutRef.current, nowMs));
-        persistLockout(lockoutRef.current);
-        setLastVerifyFailed(true);
-        return false;
-      }
-      const salt = await generateSaltHex(16);
-      const hash = await hashPinAsync(newPin, salt);
-      await writePinCredential({ salt, hash });
-      // Intentionally NOT resetting the lockout: changing the PIN must never
-      // clear brute-force bookkeeping (Phase G H2).
-      setLastVerifyFailed(false);
-      return true;
     },
     [applyLockout, persistLockout, writePinCredential]
   );
 
-  const clearPin = useCallback(async (): Promise<void> => {
-    await secureDeleteItem(SECURE_KEYS.AUTH_PIN_CREDENTIAL);
-    hasPinRef.current = false;
-    setHasPin(false);
-    applyLockout(recordSuccess());
-    persistLockout(lockoutRef.current);
-  }, [applyLockout, persistLockout]);
+  const clearPin = useCallback(
+    async (currentPin: string): Promise<boolean> => {
+      if (!hasPinRef.current) return false;
+      if (!PinSchema.safeParse(currentPin).success) return false;
+      if (pinOpInFlightRef.current) return false;
+      pinOpInFlightRef.current = true;
+      try {
+        const nowMs = Date.now();
+        if (!canAttempt(lockoutRef.current, nowMs)) {
+          setLastVerifyFailed(true);
+          return false;
+        }
+        const credential = parsePinCredential(await secureGetItem(SECURE_KEYS.AUTH_PIN_CREDENTIAL));
+        if (!credential) return false;
+        const ok = await verifyPinHashAsync(currentPin, credential.salt, credential.hash);
+        if (!ok) {
+          applyLockout(recordFailure(lockoutRef.current, nowMs));
+          persistLockout(lockoutRef.current);
+          setLastVerifyFailed(true);
+          return false;
+        }
+        await secureDeleteItem(SECURE_KEYS.AUTH_PIN_CREDENTIAL);
+        hasPinRef.current = false;
+        setHasPin(false);
+        applyLockout(recordSuccess());
+        persistLockout(lockoutRef.current);
+        setLastVerifyFailed(false);
+        return true;
+      } finally {
+        pinOpInFlightRef.current = false;
+      }
+    },
+    [applyLockout, persistLockout]
+  );
 
   const openPinPrompt = useCallback((): Promise<boolean> => {
     return new Promise<boolean>((resolve) => {
@@ -257,29 +293,35 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     async (pin: string, nowMs: number = Date.now()): Promise<boolean> => {
       // Malformed input can never match an enrolled PIN — refuse without bookkeeping.
       if (!PinSchema.safeParse(pin).success) return false;
-      // Fail-closed: no verification at all while the lockout window is active.
-      if (!canAttempt(lockoutRef.current, nowMs)) {
+      if (pinOpInFlightRef.current) return false;
+      pinOpInFlightRef.current = true;
+      try {
+        // Fail-closed: no verification at all while the lockout window is active.
+        if (!canAttempt(lockoutRef.current, nowMs)) {
+          setLastVerifyFailed(true);
+          return false;
+        }
+        const credential = parsePinCredential(await secureGetItem(SECURE_KEYS.AUTH_PIN_CREDENTIAL));
+        if (!credential) return false;
+
+        const matched = await verifyPinHashAsync(pin, credential.salt, credential.hash);
+        if (matched) {
+          applyLockout(recordSuccess());
+          persistLockout(lockoutRef.current);
+          setLastVerifyFailed(false);
+          setPinPromptVisible(false);
+          const resolver = promptResolverRef.current;
+          promptResolverRef.current = null;
+          resolver?.(true);
+          return true;
+        }
+        applyLockout(recordFailure(lockoutRef.current, nowMs));
+        persistLockout(lockoutRef.current);
         setLastVerifyFailed(true);
         return false;
+      } finally {
+        pinOpInFlightRef.current = false;
       }
-      const credential = parsePinCredential(await secureGetItem(SECURE_KEYS.AUTH_PIN_CREDENTIAL));
-      if (!credential) return false;
-
-      const matched = await verifyPinHashAsync(pin, credential.salt, credential.hash);
-      if (matched) {
-        applyLockout(recordSuccess());
-        persistLockout(lockoutRef.current);
-        setLastVerifyFailed(false);
-        setPinPromptVisible(false);
-        const resolver = promptResolverRef.current;
-        promptResolverRef.current = null;
-        resolver?.(true);
-        return true;
-      }
-      applyLockout(recordFailure(lockoutRef.current, nowMs));
-      persistLockout(lockoutRef.current);
-      setLastVerifyFailed(true);
-      return false;
     },
     [applyLockout, persistLockout]
   );

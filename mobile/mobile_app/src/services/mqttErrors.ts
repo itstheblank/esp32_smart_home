@@ -142,11 +142,11 @@ export function classifyMqttError(
     return build('PUBLISH_FAILED');
   }
 
-  if (lower.includes('401') || lower.includes('unauthorized')) {
+  if (/\b401\b/.test(lower) || lower.includes('unauthorized')) {
     return build('AUTH_REQUIRED');
   }
 
-  if (lower.includes('429') || lower.includes('too many requests') || lower.includes('rate limit')) {
+  if (/\b429\b/.test(lower) || lower.includes('too many requests') || lower.includes('rate limit')) {
     return build('RATE_LIMITED');
   }
 

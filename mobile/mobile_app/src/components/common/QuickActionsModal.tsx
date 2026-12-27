@@ -10,6 +10,8 @@ import {
 import { useDevice } from '../../context/DeviceContext';
 import { useMqttCommand } from '../../hooks/useMqttCommand';
 import { useMqtt } from '../../context/MqttContext';
+import { useServerApi } from '../../context/ServerApiContext';
+import { resolveServerApiBaseUrl } from '../../services/serverApiClient';
 import { useTheme } from '../../context/ThemeContext';
 import { useI18n } from '../../context/I18nContext';
 import { useFeedback } from '../../context/FeedbackContext';
@@ -35,6 +37,9 @@ export const QuickActionsModal: React.FC<QuickActionsModalProps> = ({
   } = useDevice();
   const { sendLightCommand, sendDoorCommand } = useMqttCommand();
   const { brokerConfig, isConnected } = useMqtt();
+  const { config: serverApiConfig } = useServerApi();
+  const resolvedEndpoint = resolveServerApiBaseUrl(serverApiConfig, brokerConfig.host);
+  const isHttps = serverApiConfig.scheme === 'https';
   const { theme, isDarkMode } = useTheme();
   const { t } = useI18n();
   const { triggerFeedback } = useFeedback();
@@ -203,7 +208,7 @@ export const QuickActionsModal: React.FC<QuickActionsModalProps> = ({
                   </View>
                 </TouchableOpacity>
 
-                {/* Diagnostics summary */}
+                {/* Diagnostics summary (L-4: honest transport & resolved endpoint) */}
                 <View
                   style={[
                     styles.diagnosticsBox,
@@ -216,13 +221,16 @@ export const QuickActionsModal: React.FC<QuickActionsModalProps> = ({
                     {t('quickActionDiagnostics')}
                   </Text>
                   <Text style={[styles.diagLine, { color: theme.textPrimary }]}>
-                    Server: {brokerConfig.host} ({isConnected ? 'CONNECTED' : 'OFFLINE'})
+                    Server: {resolvedEndpoint} ({isConnected ? 'CONNECTED' : 'OFFLINE'})
                   </Text>
-                  <Text style={[styles.diagLine, { color: theme.textPrimary }]}>
-                    Transport: SSE + REST over HTTPS
-                  </Text>
-                  <Text style={[styles.diagLine, { color: theme.textPrimary }]}>
-                    GET /api/stream • POST /api/cmd
+                  <Text
+                    style={[
+                      styles.diagLine,
+                      { color: isHttps ? '#10B981' : '#F59E0B', fontWeight: '700' },
+                    ]}
+                  >
+                    Transport: SSE + REST ·{' '}
+                    {isHttps ? t('transportSecureBadge') : t('transportInsecureBadge')}
                   </Text>
                 </View>
               </View>

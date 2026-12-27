@@ -85,7 +85,7 @@ describe('SettingsScreen Save & Connect — persist lands before the first conne
       </Wrapper>
     );
 
-    fireEvent.change(screen.getByPlaceholderText('e.g. 192.168.1.15:5000'), {
+    fireEvent.change(screen.getByPlaceholderText('e.g. 192.168.1.15:8443'), {
       target: { value: 'https://10.0.0.9:8443' },
     });
     fireEvent.click(screen.getByText('Lưu & Kết Nối'));
@@ -102,25 +102,84 @@ describe('SettingsScreen Save & Connect — persist lands before the first conne
     expect(saved).toEqual({ scheme: 'https', serverPort: 8443, serverHost: '10.0.0.9' });
   });
 
-  it('[SaveConnect][PersistFirst][BareHost] a bare-host save persists the host and connects against it with defaults', async () => {
+  it('[SaveConnect][PersistFirst][BareHost] a bare-host save persists the host and connects against it with hardened HTTPS :8443 defaults', async () => {
     render(
       <Wrapper>
         <SettingsScreen />
       </Wrapper>
     );
 
-    fireEvent.change(screen.getByPlaceholderText('e.g. 192.168.1.15:5000'), {
+    fireEvent.change(screen.getByPlaceholderText('e.g. 192.168.1.15:8443'), {
       target: { value: '192.168.1.50' },
     });
     fireEvent.click(screen.getByText('Lưu & Kết Nối'));
 
     await waitFor(() => expect(streamUrls.length).toBeGreaterThan(0));
-    // Defaults (https :5000) with the new dedicated serverHost
-    expect(streamUrls[0]).toBe('https://192.168.1.50:5000/api/stream');
+    // Hardened default (https :8443) with the new dedicated serverHost
+    expect(streamUrls[0]).toBe('https://192.168.1.50:8443/api/stream');
 
     const saved = JSON.parse(
       (await AsyncStorage.getItem(STORAGE_KEYS.SERVER_API_CONFIG)) ?? '{}'
     );
     expect(saved.serverHost).toBe('192.168.1.50');
+  });
+
+  it('[QuickSetup][1Paste] applying a smarthome://setup link fills endpoint + token and clears the paste input', async () => {
+    render(
+      <Wrapper>
+        <SettingsScreen />
+      </Wrapper>
+    );
+
+    fireEvent.click(screen.getByTestId('quickSetupToggle'));
+    const token = '0123456789abcdef0123456789abcdef';
+    const payload = `smarthome://setup?url=${encodeURIComponent('https://192.168.102.160:8443')}&token=${token}`;
+    fireEvent.change(screen.getByTestId('quickSetupInput'), { target: { value: payload } });
+    fireEvent.click(screen.getByTestId('btnApplyQuickSetup'));
+
+    await waitFor(() => {
+      const urlInput = screen.getByPlaceholderText('e.g. 192.168.1.15:8443') as HTMLInputElement;
+      expect(urlInput.value).toBe('192.168.102.160:8443');
+    });
+    // Quick setup box collapses & clears raw setup link after apply
+    expect(screen.queryByTestId('quickSetupInput')).toBeNull();
+
+    // Tap Save & Connect -> connects to the parsed HTTPS :8443 endpoint
+    fireEvent.click(screen.getByText('Lưu & Kết Nối'));
+    await waitFor(() => expect(streamUrls.length).toBeGreaterThan(0));
+    expect(streamUrls[0]).toBe('https://192.168.102.160:8443/api/stream');
+  });
+
+  it('[QuickSetup][RejectInvalid] malformed quick setup payload surfaces inline error without mutating config', async () => {
+    render(
+      <Wrapper>
+        <SettingsScreen />
+      </Wrapper>
+    );
+
+    fireEvent.click(screen.getByTestId('quickSetupToggle'));
+    fireEvent.change(screen.getByTestId('quickSetupInput'), {
+      target: { value: 'not-a-valid-setup-link' },
+    });
+    fireEvent.click(screen.getByTestId('btnApplyQuickSetup'));
+
+    expect(screen.getByText(/Chuỗi cấu hình không hợp lệ/)).toBeTruthy();
+    expect(streamUrls).toHaveLength(0);
+  });
+
+  it('[SecureOnly][RejectHttp] unencrypted http:// endpoints are rejected in Secure-Only SettingsScreen', async () => {
+    render(
+      <Wrapper>
+        <SettingsScreen />
+      </Wrapper>
+    );
+
+    fireEvent.change(screen.getByPlaceholderText('e.g. 192.168.1.15:8443'), {
+      target: { value: 'http://192.168.1.50:5000' },
+    });
+    fireEvent.click(screen.getByText('Lưu & Kết Nối'));
+
+    expect(screen.getByText(/chỉ hỗ trợ kết nối Bảo mật \(HTTPS :8443\)/)).toBeTruthy();
+    expect(streamUrls).toHaveLength(0);
   });
 });

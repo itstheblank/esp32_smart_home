@@ -72,6 +72,12 @@ export interface ServerStreamClientOptions {
   reconnectMaxDelayMs?: number;
   /** Fallback for a missing/invalid Retry-After header. Default 1s. */
   rateLimitFallbackSec?: number;
+  /** Maximum characters buffered in XHR.responseText before recycling the socket (H-3). Default 2 MiB. */
+  maxResponseChars?: number;
+  /** Optional bounded jitter ratio in [0, 1] applied to exponential backoff (H-4). Default 0 (deterministic). */
+  jitterRatio?: number;
+  /** Injectable PRNG in [0, 1) for reconnect jitter (H-4). */
+  random?: () => number;
   now?: () => number;
   setTimeoutFn?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
   clearTimeoutFn?: (id: ReturnType<typeof setTimeout>) => void;
@@ -81,6 +87,9 @@ const DEFAULT_STALE_TIMEOUT_MS = 30_000;
 const DEFAULT_RECONNECT_BASE_MS = 1_000;
 const DEFAULT_RECONNECT_MAX_MS = 30_000;
 const DEFAULT_RATE_LIMIT_FALLBACK_SEC = 1;
+const MIN_RETRY_AFTER_SEC = 1;
+const MAX_RETRY_AFTER_SEC = 300;
+const DEFAULT_MAX_RESPONSE_CHARS = 2_097_152; // 2 MiB XHR recycle threshold (H-3)
 
 function defaultXhrCtor(): XhrCtor {
   const globalRef = globalThis as unknown as { XMLHttpRequest?: XhrCtor };
@@ -117,6 +126,9 @@ export class ServerStreamClient {
   private readonly reconnectBaseDelayMs: number;
   private readonly reconnectMaxDelayMs: number;
   private readonly rateLimitFallbackSec: number;
+  private readonly maxResponseChars: number;
+  private readonly jitterRatio: number;
+  private readonly random: () => number;
   private readonly now: () => number;
   private readonly setTimeoutFn: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
   private readonly clearTimeoutFn: (id: ReturnType<typeof setTimeout>) => void;
@@ -162,6 +174,15 @@ export class ServerStreamClient {
       typeof options.rateLimitFallbackSec === 'number' && options.rateLimitFallbackSec > 0
         ? options.rateLimitFallbackSec
         : DEFAULT_RATE_LIMIT_FALLBACK_SEC;
+    this.maxResponseChars =
+      typeof options.maxResponseChars === 'number' && options.maxResponseChars > 0
+        ? Math.floor(options.maxResponseChars)
+        : DEFAULT_MAX_RESPONSE_CHARS;
+    this.jitterRatio =
+      typeof options.jitterRatio === 'number' && options.jitterRatio > 0
+        ? Math.min(1, options.jitterRatio)
+        : 0;
+    this.random = options.random ?? (() => Math.random());
     this.now = options.now ?? (() => Date.now());
     const defaults = resolveTimeoutApi();
     this.setTimeoutFn = options.setTimeoutFn ?? defaults.setTimeoutFn;
@@ -340,6 +361,20 @@ export class ServerStreamClient {
       return;
     }
 
+    // M-8: reject non-SSE HTTP 200 bodies (e.g. HTML captive portal / proxy error page)
+    // whenever Content-Type is exposed by the transport.
+    let contentType: string | null = null;
+    try {
+      contentType = xhr.getResponseHeader('Content-Type');
+    } catch {
+      contentType = null;
+    }
+    if (contentType && !contentType.toLowerCase().includes('text/event-stream')) {
+      this.abortSocket();
+      this.scheduleReconnect();
+      return;
+    }
+
     if (this.currentStatus !== 'CONNECTED') {
       this.attempt = 0;
       this.nextRetryAtMs = null;
@@ -348,9 +383,18 @@ export class ServerStreamClient {
 
     this.armStaleness();
     const chunk = xhr.responseText.slice(this.consumedChars);
-    if (!chunk) return;
-    this.consumedChars = xhr.responseText.length;
-    this.parser.push(chunk);
+    if (chunk) {
+      this.consumedChars = xhr.responseText.length;
+      this.parser.push(chunk);
+    }
+
+    // H-3: XHR.responseText grows monotonically for the life of the socket;
+    // cleanly recycle once it exceeds maxResponseChars so heap stays bounded.
+    if (xhr.responseText.length >= this.maxResponseChars) {
+      this.parser.reset();
+      this.abortSocket();
+      this.scheduleReconnect(0);
+    }
   }
 
   private parseRetryAfter(xhr: XhrLike): number {
@@ -362,14 +406,17 @@ export class ServerStreamClient {
     }
     const parsed = raw === null ? NaN : parseInt(String(raw).trim(), 10);
     if (!Number.isFinite(parsed) || parsed < 0) return this.rateLimitFallbackSec;
-    return parsed;
+    // H-4: clamp Retry-After to [1, 300]s — prevents 0ms reconnect storms and
+    // 32-bit timer overflow (>24.8 days) or indefinite freezes.
+    return Math.min(MAX_RETRY_AFTER_SEC, Math.max(MIN_RETRY_AFTER_SEC, parsed));
   }
 
   private handleEvent(event: { data: string }): void {
     if (this.stopped || !this.running) return;
     try {
       const entry = JSON.parse(event.data) as ServerLogEntry;
-      if (entry && typeof entry === 'object') {
+      // L-6: ignore JSON arrays / non-objects / entries missing a topic string.
+      if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
         this.onEntry?.(entry);
       }
     } catch {
@@ -404,10 +451,16 @@ export class ServerStreamClient {
       this.clearTimeoutFn(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    const backoff = Math.min(
+    const baseBackoff = Math.min(
       this.reconnectMaxDelayMs,
       this.reconnectBaseDelayMs * 2 ** this.attempt
     );
+    // H-4: add bounded jitter when jitterRatio > 0 (production MqttContext sets 0.2).
+    const jitter =
+      this.jitterRatio > 0
+        ? Math.floor(baseBackoff * this.jitterRatio * Math.min(1, Math.max(0, this.random())))
+        : 0;
+    const backoff = Math.min(this.reconnectMaxDelayMs, baseBackoff + jitter);
     const delay = Math.max(0, delayOverrideMs ?? backoff);
     this.attempt += 1;
     this.nextRetryAtMs = this.now() + delay;

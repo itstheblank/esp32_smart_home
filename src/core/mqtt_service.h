@@ -64,9 +64,8 @@ private:
   CommandHandler commandHandlers[MAX_COMMANDS] = {nullptr};
   int commandCount = 0;
   unsigned long lastAttempt = 0;
-  // Phase 5H: false while SMARTHOME_MQTT_TLS=1 and the TLS policy failed
-  // (missing credentials/CA or invalid port); loop() then never connects.
-  bool tlsReady = true;
+  // Phase 5H: fail-closed default until begin() validates TLS or non-TLS mode.
+  bool tlsReady = false;
 };
 
 #endif // MQTT_SERVICE_H

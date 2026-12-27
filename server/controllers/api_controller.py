@@ -75,7 +75,11 @@ def resolve_client_ip(peer: str, xff_header: Optional[str]) -> str:
     if trusted_proxy:
         last_hop = (xff_header or "").split(",")[-1].strip()
         if last_hop:
-            return last_hop
+            try:
+                ipaddress.ip_address(last_hop)
+                return last_hop
+            except ValueError:
+                return peer
     return peer
 
 
@@ -270,6 +274,44 @@ class ApiController(BaseHTTPRequestHandler):
     # recording (unit tests / legacy DI consumers) without breaking requests.
     audit_log: Optional["AuditLog"] = None
 
+    # Avoid leaking Python/BaseHTTP version strings in responses.
+    server_version = "SmartHome"
+    sys_version = ""
+
+    def version_string(self) -> str:
+        return self.server_version
+
+    def setup(self):
+        super().setup()
+        # Bound socket read/write waits against Slowloris / stalled readers.
+        try:
+            self.connection.settimeout(15.0)
+        except Exception:
+            pass
+
+    def _send_security_headers(self, is_html: bool = False) -> None:
+        """Applies baseline HTTP security headers across API, SSE, and HTML responses."""
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        if is_html:
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+                "style-src 'self' 'unsafe-inline'; connect-src 'self'; "
+                "object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+            )
+            self.send_header("Cache-Control", "no-cache")
+        else:
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'none'; frame-ancestors 'none'",
+            )
+        if getattr(self.server, "tls_ssl_context", None) is not None:
+            self.send_header(
+                "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+            )
+
     def log_message(self, format, *args):
         # Silence default HTTP access logs in console to keep terminal output clean
         return
@@ -386,13 +428,20 @@ class ApiController(BaseHTTPRequestHandler):
         if audit is None:
             return
         try:
+            raw_path = urllib.parse.urlparse(self.path).path or ""
+            clean_path = "".join(
+                ch if 0x20 <= ord(ch) < 0x7F else " " for ch in raw_path
+            )[:256]
+            clean_detail = "".join(
+                ch if 0x20 <= ord(ch) < 0x7F else " " for ch in (detail or "")
+            )[:256]
             audit.record(
                 ip=self._client_ip(),
                 method=self.command,
-                path=urllib.parse.urlparse(self.path).path,
+                path=clean_path,
                 status=status,
                 auth_used=bool((self.headers.get("Authorization") or "").strip()),
-                detail=detail,
+                detail=clean_detail,
             )
         except Exception:
             return
@@ -437,6 +486,7 @@ class ApiController(BaseHTTPRequestHandler):
         # previous request's pending audit detail leak into this one.
         self._pending_audit_detail = None
         self.send_response(204)
+        self._send_security_headers(is_html=False)
         self._send_cors_headers()
         self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
@@ -572,6 +622,7 @@ class ApiController(BaseHTTPRequestHandler):
                         send_body=send_body,
                     )
                     return
+                limit = min(limit, 1000)
 
             offset = 0
             offset_raw = query.get("offset", [None])[0]
@@ -690,6 +741,7 @@ class ApiController(BaseHTTPRequestHandler):
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Cache-Control", "no-cache")
                 self.send_header("Connection", "keep-alive")
+                self._send_security_headers(is_html=False)
                 self._send_cors_headers()
                 self.end_headers()
                 if not send_body:
@@ -709,11 +761,11 @@ class ApiController(BaseHTTPRequestHandler):
                             # Keep-alive heartbeat comment
                             self.wfile.write(b": keepalive\n\n")
                             self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError):
+                except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
                     pass
                 finally:
                     self.log_store.unsubscribe(q)
-            except (BrokenPipeError, ConnectionResetError):
+            except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
                 pass
             finally:
                 if sse_acquired:
@@ -981,25 +1033,33 @@ class ApiController(BaseHTTPRequestHandler):
         self._send_json(404, {"error": "Not Found"})
 
     def _read_json(self, expect_dict: bool = True) -> dict:
-        raw_len = self.headers.get("Content-Length")
+        if self.headers.get("Transfer-Encoding"):
+            raise ValueError("Transfer-Encoding is not supported")
+        content_length_headers = self.headers.get_all("Content-Length") or []
+        if len(content_length_headers) > 1:
+            raise ValueError("Duplicate Content-Length headers are not allowed")
+        raw_len = content_length_headers[0].strip() if content_length_headers else None
         if raw_len is None:
             raise ValueError("Missing Content-Length header")
-        try:
-            content_len = int(raw_len)
-        except (TypeError, ValueError):
+        if not (raw_len.isascii() and raw_len.isdigit()):
             raise ValueError("Invalid Content-Length header")
+        content_len = int(raw_len)
         if content_len < 0 or content_len > MAX_REQUEST_BODY_BYTES:
             raise ValueError(f"Content-Length must be between 0 and {MAX_REQUEST_BODY_BYTES} bytes")
         if content_len == 0:
             raise ValueError("Empty request body")
 
         raw_body = self.rfile.read(content_len)
+        def _reject_non_finite(token: str):
+            raise ValueError(f"Non-finite JSON constant not allowed: {token}")
         try:
-            data = json.loads(raw_body.decode("utf-8"))
+            data = json.loads(raw_body.decode("utf-8"), parse_constant=_reject_non_finite)
         except UnicodeDecodeError:
             raise ValueError("Request body must be valid UTF-8")
         except json.JSONDecodeError as e:
             raise ValueError(f"Invalid JSON body: {e.msg}")
+        except RecursionError:
+            raise ValueError("JSON body nesting depth exceeded")
 
         if expect_dict and not isinstance(data, dict):
             raise ValueError("JSON body must be an object")
@@ -1015,6 +1075,7 @@ class ApiController(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(content)))
+            self._send_security_headers(is_html=content_type.startswith("text/html"))
             self.end_headers()
             if send_body:
                 self.wfile.write(content)
@@ -1046,6 +1107,7 @@ class ApiController(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
+        self._send_security_headers(is_html=False)
         # CORS: lets the Mobile app (different origin) consume the REST API.
         # With the default "*" every origin is allowed; with an allowlist only
         # matching request Origins get the header (Task 4).

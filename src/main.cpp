@@ -115,11 +115,12 @@ void setup()
   CommandDispatcher::instance().setLightCommandCallback(onExternalLightCommand);
   CommandDispatcher::instance().setDoorCommandCallback(onExternalDoorCommand);
 
-  // Wait for the broker connection.
-  const unsigned long connectDeadline = millis() + 15000;
-  while (!MqttService::instance().connected() && millis() < connectDeadline)
+  // Wait for the broker connection (wraparound-safe + yields to prevent busy-spin).
+  const unsigned long connectStartMs = millis();
+  while (!MqttService::instance().connected() && (millis() - connectStartMs) < 15000UL)
   {
     MqttService::instance().loop();
+    delay(10);
   }
 }
 
@@ -168,11 +169,12 @@ void loop()
       door.executeAction(DoorAction::DOOR_OPEN);
       doorAutoCloseArmed = true;
       doorAutoCloseStartMs = millis();
-    }
 
-    DeviceEvent event;
-    if (device_event_from_rfid(rfidData, rfid.getId(), &event))
-      apply_event(event);
+      // Only authorized RFID events may trigger local automation rules.
+      DeviceEvent event;
+      if (device_event_from_rfid(rfidData, rfid.getId(), &event))
+        apply_event(event);
+    }
   }
 
   if (doorAutoCloseArmed && (millis() - doorAutoCloseStartMs >= RFID_DOOR_AUTO_CLOSE_MS))

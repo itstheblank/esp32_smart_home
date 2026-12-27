@@ -17,7 +17,7 @@ import { I18nProvider, useI18n } from './context/I18nContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { PreferencesProvider } from './context/PreferencesContext';
 import { FeedbackProvider, useFeedback } from './context/FeedbackContext';
-import { MqttProvider } from './context/MqttContext';
+import { MqttProvider, useMqtt } from './context/MqttContext';
 import { ServerApiProvider } from './context/ServerApiContext';
 import { DeviceProvider } from './context/DeviceContext';
 import { LogProvider } from './context/LogContext';
@@ -59,6 +59,22 @@ function MainApp() {
   const { isDarkMode, theme } = useTheme();
   const { t } = useI18n();
   const { activeToast, dismissToast, triggerFeedback } = useFeedback();
+  const mqtt = useMqtt();
+  const hasAutoConnectedRef = useRef(false);
+
+  // H-6: Never open the SSE stream or read SecureStore tokens before the user
+  // passes SplashScreen verification. Connect only after entryVerified + isUnlocked,
+  // and disconnect immediately when locked.
+  useEffect(() => {
+    const unlockedNow = authReady && isUnlocked && entryVerified;
+    if (unlockedNow && !hasAutoConnectedRef.current) {
+      hasAutoConnectedRef.current = true;
+      mqtt?.connect?.();
+    } else if (!unlockedNow && hasAutoConnectedRef.current) {
+      hasAutoConnectedRef.current = false;
+      mqtt?.disconnect?.();
+    }
+  }, [authReady, isUnlocked, entryVerified, mqtt]);
 
   // Async restore for Native and Web fallback (dirty-guarded against early user taps — M-08)
   useEffect(() => {
@@ -103,6 +119,10 @@ function MainApp() {
   const handleLock = () => {
     unlockDirtyRef.current = true;
     triggerFeedback('ui_selection');
+    // H-6: Locking resets entry verification and tears down the SSE stream.
+    hasAutoConnectedRef.current = false;
+    mqtt?.disconnect?.();
+    setEntryVerified(false);
     setIsUnlocked(false);
     void saveUnlockedState(false);
   };
@@ -140,7 +160,7 @@ function MainApp() {
             description={t('errorBoundaryDesc')}
             retryLabel={t('errorBoundaryRetry')}
           >
-            <DashboardScreen />
+            <DashboardScreen onOpenSettings={() => handleSelectTab('settings')} />
           </AppErrorBoundary>
         )}
         {currentTab === 'events' && (
@@ -202,14 +222,16 @@ export default function AppRoot() {
     PlusJakartaSans_800ExtraBold,
   });
 
-  // Inject Google Font link and global font-family rule on Web
+  // Inject Google Font link and global font-family rule on Web (skip in test DOMs)
   useEffect(() => {
-    if (Platform.OS === 'web' && typeof document !== 'undefined') {
+    const isTestEnv = typeof process !== 'undefined' && process.env?.NODE_ENV === 'test';
+    if (Platform.OS === 'web' && typeof document !== 'undefined' && !isTestEnv) {
       const fontLinkId = 'plus-jakarta-sans-google-font';
       if (!document.getElementById(fontLinkId)) {
         const link = document.createElement('link');
         link.id = fontLinkId;
         link.rel = 'stylesheet';
+        link.referrerPolicy = 'no-referrer';
         link.href =
           'https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap';
         document.head.appendChild(link);
@@ -239,7 +261,7 @@ export default function AppRoot() {
                 <FeedbackProvider>
                   <LogProvider>
                     <ServerApiProvider>
-                      <MqttProvider autoConnect={true}>
+                      <MqttProvider autoConnect={false}>
                         <DeviceProvider>
                           <MainApp />
                         </DeviceProvider>

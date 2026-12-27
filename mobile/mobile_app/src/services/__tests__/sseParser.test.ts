@@ -139,4 +139,12 @@ describe('SseFrameParser (incremental SSE text protocol parser)', () => {
     parser.push('data: pending');
     expect(parser.bufferedLength).toBe(13);
   });
+
+  it('[Sse][MultiLineCap] drops pathological frames with unbounded newline-terminated data lines (H-3)', () => {
+    const { events, parser } = makeParser({ maxBufferLength: 24 });
+    parser.push('data: 1234567890\ndata: 1234567890\ndata: 1234567890\n\n');
+    expect(events).toHaveLength(0);
+    parser.push('data: ok\n\n');
+    expect(events).toEqual([{ data: 'ok' }]);
+  });
 });

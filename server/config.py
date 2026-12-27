@@ -119,7 +119,7 @@ def validate_command_payload(
         "action": norm_action,
         "data": data,
     }
-    serialized = json.dumps(payload, separators=(",", ":"))
+    serialized = json.dumps(payload, separators=(",", ":"), allow_nan=False)
     if len(serialized.encode("utf-8")) > MAX_COMMAND_PAYLOAD_BYTES:
         raise ValueError(f"Command payload exceeds {MAX_COMMAND_PAYLOAD_BYTES} bytes")
 

@@ -43,31 +43,35 @@ const SAMPLE_RULE = {
 };
 
 describe('buildServerBaseUrl', () => {
-  it('builds https://<host>:5000 from a bare IPv4 host (https default, Phase 5F)', () => {
-    expect(buildServerBaseUrl('192.168.1.15')).toBe('https://192.168.1.15:5000');
+  it('builds https://<host>:8443 from a bare IPv4 host (hardened HTTPS default)', () => {
+    expect(buildServerBaseUrl('192.168.1.15')).toBe('https://192.168.1.15:8443');
   });
 
-  it('uses the default port 5000', () => {
-    expect(DEFAULT_SERVER_PORT).toBe(5000);
-    expect(buildServerBaseUrl('mybroker.local')).toBe('https://mybroker.local:5000');
+  it('uses the default port 8443 matching Docker Compose hardened TLS', () => {
+    expect(DEFAULT_SERVER_PORT).toBe(8443);
+    expect(buildServerBaseUrl('mybroker.local')).toBe('https://mybroker.local:8443');
   });
 
   it('trims whitespace around the host', () => {
-    expect(buildServerBaseUrl('  10.0.0.2  ')).toBe('https://10.0.0.2:5000');
+    expect(buildServerBaseUrl('  10.0.0.2  ')).toBe('https://10.0.0.2:8443');
   });
 
   it('strips an explicit broker websocket port from the host', () => {
-    expect(buildServerBaseUrl('192.168.1.15:8083')).toBe('https://192.168.1.15:5000');
+    expect(buildServerBaseUrl('192.168.1.15:8083')).toBe('https://192.168.1.15:8443');
   });
 
   it('strips scheme and path if a full URL is pasted', () => {
-    expect(buildServerBaseUrl('http://192.168.1.15:9000/api')).toBe('https://192.168.1.15:5000');
-    expect(buildServerBaseUrl('https://broker.lan/mqtt')).toBe('https://broker.lan:5000');
+    expect(buildServerBaseUrl('http://192.168.1.15:9000/api')).toBe('https://192.168.1.15:8443');
+    expect(buildServerBaseUrl('https://broker.lan/mqtt')).toBe('https://broker.lan:8443');
   });
 
-  it('falls back to loopback for empty input', () => {
-    expect(buildServerBaseUrl('')).toBe('https://127.0.0.1:5000');
-    expect(buildServerBaseUrl('   ')).toBe('https://127.0.0.1:5000');
+  it('falls back to loopback for empty or unsafe userinfo input (M-1)', () => {
+    expect(buildServerBaseUrl('')).toBe('https://127.0.0.1:8443');
+    expect(buildServerBaseUrl('   ')).toBe('https://127.0.0.1:8443');
+    expect(buildServerBaseUrl('user:pass@evil.lan')).toBe('https://127.0.0.1:8443');
+    expect(parseServerUrlInput('good.lan@evil.lan').invalid).toBe(true);
+    expect(parseServerUrlInput('ftp://192.168.1.15').invalid).toBe(true);
+    expect(parseServerUrlInput('[::1]:8443')).toEqual({ host: '[::1]', port: 8443 });
   });
 
   it('supports a custom port and an explicit http scheme (Phase 5F)', () => {
@@ -569,5 +573,71 @@ describe('ServerApiClient — command dispatch (WSS → SSE migration, POST /api
       status: 400,
       message: expect.stringContaining('CLOSED'),
     });
+  });
+});
+
+describe('parseQuickSetupPayload (1-paste demo setup)', () => {
+  it('parses smarthome://setup HTTPS URL + valid token cleanly', async () => {
+    const { parseQuickSetupPayload } = await import('../serverApiClient');
+    const token = 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6';
+    const raw = `smarthome://setup?url=${encodeURIComponent('https://192.168.102.160:8443')}&token=${encodeURIComponent(token)}`;
+    expect(parseQuickSetupPayload(raw)).toEqual({
+      valid: true,
+      host: '192.168.102.160',
+      port: 8443,
+      scheme: 'https',
+      token,
+    });
+  });
+
+  it('parses legacy HTTP setup URL without token and defaults port to 5000', async () => {
+    const { parseQuickSetupPayload } = await import('../serverApiClient');
+    const raw = `smarthome://setup?url=${encodeURIComponent('http://192.168.137.1')}`;
+    expect(parseQuickSetupPayload(raw)).toEqual({
+      valid: true,
+      host: '192.168.137.1',
+      port: 5000,
+      scheme: 'http',
+    });
+  });
+
+  it('parses JSON fallback payload cleanly', async () => {
+    const { parseQuickSetupPayload } = await import('../serverApiClient');
+    const token = 'demo-token-1234567890';
+    const raw = JSON.stringify({ url: 'https://10.0.0.5:8443', token });
+    expect(parseQuickSetupPayload(raw)).toEqual({
+      valid: true,
+      host: '10.0.0.5',
+      port: 8443,
+      scheme: 'https',
+      token,
+    });
+  });
+
+  it('rejects userinfo spoofing, invalid schemes, short tokens, and oversized payloads', async () => {
+    const { parseQuickSetupPayload } = await import('../serverApiClient');
+    expect(parseQuickSetupPayload('')).toEqual({ valid: false, reason: 'empty' });
+    expect(parseQuickSetupPayload('https://192.168.1.10:8443')).toEqual({
+      valid: false,
+      reason: 'format',
+    });
+    expect(
+      parseQuickSetupPayload(
+        `smarthome://setup?url=${encodeURIComponent('https://evil@192.168.1.10:8443')}`
+      )
+    ).toEqual({ valid: false, reason: 'invalid_url' });
+    expect(
+      parseQuickSetupPayload(
+        `smarthome://setup?url=${encodeURIComponent('javascript://alert(1)')}`
+      )
+    ).toEqual({ valid: false, reason: 'invalid_url' });
+    expect(
+      parseQuickSetupPayload(
+        `smarthome://setup?url=${encodeURIComponent('https://192.168.1.10:8443')}&token=short`
+      )
+    ).toEqual({ valid: false, reason: 'invalid_token' });
+    expect(
+      parseQuickSetupPayload(`smarthome://setup?url=https://1.2.3.4:8443&token=${'a'.repeat(3000)}`)
+    ).toEqual({ valid: false, reason: 'format' });
   });
 });
