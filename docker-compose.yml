@@ -7,6 +7,16 @@ services:
     container_name: smart-home-emqx
     hostname: broker.smart-home.local
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 512
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     environment:
       - EMQX_NODE_NAME=emqx@broker.smart-home.local
       # Phase 5B Task B2: secure-by-default broker. Anonymous access is OFF;
@@ -48,6 +58,19 @@ services:
     image: smart-home-web-server:latest
     container_name: smart-home-web-server
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     depends_on:
       broker:
         condition: service_healthy
@@ -65,7 +88,9 @@ services:
       # explicit MQTT_PASSWORD override is set in .env.
       - MQTT_USERNAME=${MQTT_USERNAME:-server}
       - MQTT_PASSWORD=${MQTT_PASSWORD:-${EMQX_SERVER_PASSWORD:-}}
-      - MQTT_TLS_CA=${MQTT_TLS_CA:-/run/certs/ca.crt}
+      # Use `-` (not `:-`) so an explicit empty `MQTT_TLS_CA=` in .env truly
+      # opts out of MQTTS in legacy mode while unset still defaults to TLS.
+      - MQTT_TLS_CA=${MQTT_TLS_CA-/run/certs/ca.crt}
       - MQTT_TLS_INSECURE=${MQTT_TLS_INSECURE:-false}
       - SERVER_AUTH_TOKEN=${SERVER_AUTH_TOKEN:-}
       # Phase E1: the default profile is hardened, which fails fast without a
@@ -77,8 +102,10 @@ services:
       # listener in TLS with the mounted server certificate; browsers reach
       # the dashboard on https://localhost:8443 (see ports below). Both paths
       # must be set together or main.py fails fast.
-      - WEB_TLS_CERT=${WEB_TLS_CERT:-/run/certs/server.crt}
-      - WEB_TLS_KEY=${WEB_TLS_KEY:-/run/certs/server.key}
+      # Use `-` (not `:-`) so an explicit empty `WEB_TLS_CERT=`/`WEB_TLS_KEY=`
+      # in .env truly opts out of HTTPS in legacy mode while unset defaults to TLS.
+      - WEB_TLS_CERT=${WEB_TLS_CERT-/run/certs/server.crt}
+      - WEB_TLS_KEY=${WEB_TLS_KEY-/run/certs/server.key}
     volumes:
       - ./server/data:/app/data   # Persist rules across container restarts
       # Phase E1: broker CA for mqtts://:8883 verification (MQTT_TLS_CA).

@@ -60,6 +60,25 @@ function withAuthHeaders(headers) {
   return headers;
 }
 
+let authPollPaused = false;
+
+// fetch() wrapper for authenticated GET reads on /rules (prevents 401/audit
+// floods during hardened polling when no token is stored yet).
+async function fetchAuthedGet(url) {
+  let res = await fetch(url, { headers: withAuthHeaders({}) });
+  if (res.status === 401) {
+    authPollPaused = true;
+    const token = await ensureApiToken(true);
+    if (token) {
+      res = await fetch(url, { headers: withAuthHeaders({}) });
+      if (res.ok) authPollPaused = false;
+    }
+  } else if (res.ok) {
+    authPollPaused = false;
+  }
+  return res;
+}
+
 // fetch() wrapper for write requests: attaches the stored Bearer token when
 // present and re-prompts once on HTTP 401 before retrying the request.
 async function fetchWrite(url, options) {
@@ -332,7 +351,7 @@ async function saveRule() {
   if (payload.actions.length === 0) { showToast("Error: Add at least one action"); return; }
 
   try {
-    const url = editingId ? `/api/rules/${editingId}` : "/api/rules";
+    const url = editingId ? `/api/rules/${encodeURIComponent(editingId)}` : "/api/rules";
     const method = editingId ? "PUT" : "POST";
     const res = await fetchWrite(url, {
       method,
@@ -528,7 +547,7 @@ let rfidCards = [];
 
 async function loadRfidCards() {
   try {
-    const res = await fetch("/api/rfid");
+    const res = await fetchAuthedGet("/api/rfid");
     if (!res.ok) {
       showToast(`Error loading RFID cards (HTTP ${res.status})`);
       return;
@@ -629,7 +648,7 @@ async function deleteRfidCard(uid) {
 // ---------------------------------------------------------------------------
 async function loadRules() {
   try {
-    const res = await fetch("/api/rules");
+    const res = await fetchAuthedGet("/api/rules");
     if (!res.ok) {
       showToast(`Error loading rules (HTTP ${res.status})`);
       return;
@@ -643,7 +662,7 @@ async function loadRules() {
 
 async function loadEvents() {
   try {
-    const res = await fetch("/api/rules/events");
+    const res = await fetchAuthedGet("/api/rules/events");
     if (!res.ok) {
       showToast(`Error loading events (HTTP ${res.status})`);
       return;
@@ -688,5 +707,10 @@ window.onload = () => {
   loadRules();
   loadEvents();
   loadRfidCards();
-  setInterval(() => { loadRules(); loadEvents(); loadRfidCards(); }, 5000);
+  setInterval(() => {
+    if (authPollPaused) return;
+    loadRules();
+    loadEvents();
+    loadRfidCards();
+  }, 5000);
 };

@@ -43,7 +43,7 @@ export interface PersistedServerApiConfig {
 
 export const DEFAULT_SERVER_API_CONFIG: PersistedServerApiConfig = {
   scheme: 'https',
-  serverPort: 5000,
+  serverPort: 8443,
 };
 
 export const DOOR_OPEN_THRESHOLD_OPTIONS = [30, 60, 120] as const;
@@ -162,6 +162,14 @@ async function safeSetItem(
   return ok;
 }
 
+function isValidStoredHost(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 253) return false;
+  if (/[\s\x00-\x1F\x7F@?#\\/]/.test(trimmed)) return false;
+  return true;
+}
+
 export function sanitizeBrokerConfig(
   raw: unknown,
   defaults: PersistedBrokerConfig
@@ -170,8 +178,7 @@ export function sanitizeBrokerConfig(
     return { ...defaults };
   }
   const obj = raw as Record<string, unknown>;
-  const host =
-    typeof obj.host === 'string' && obj.host.trim().length > 0 ? obj.host.trim() : defaults.host;
+  const host = isValidStoredHost(obj.host) ? obj.host.trim() : defaults.host;
   // Ephemeral session clientId: NEVER inherit a persisted clientId across tabs/devices.
   const clientId =
     typeof defaults.clientId === 'string' && defaults.clientId.trim().length > 0
@@ -494,10 +501,7 @@ export function sanitizeServerApiConfig(
       ? obj.serverPort
       : defaults.serverPort;
   const authTokenRef = isSecureKey(obj.authTokenRef) ? obj.authTokenRef : undefined;
-  const serverHost =
-    typeof obj.serverHost === 'string' && obj.serverHost.trim().length > 0
-      ? obj.serverHost.trim()
-      : undefined;
+  const serverHost = isValidStoredHost(obj.serverHost) ? obj.serverHost.trim() : undefined;
   return { scheme, serverPort, serverHost, authTokenRef };
 }
 

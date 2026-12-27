@@ -282,7 +282,7 @@ describe('Server API config storage (Phase 5F — Task F1 schema, consumed by Ta
 
   it('[ServerApi][Defaults] https is the default scheme and corrupt config falls back to defaults', () => {
     expect(DEFAULT_SERVER_API_CONFIG.scheme).toBe('https');
-    expect(DEFAULT_SERVER_API_CONFIG.serverPort).toBe(5000);
+    expect(DEFAULT_SERVER_API_CONFIG.serverPort).toBe(8443);
     expect(sanitizeServerApiConfig('garbage', DEFAULT_SERVER_API_CONFIG)).toEqual(
       DEFAULT_SERVER_API_CONFIG
     );
@@ -290,7 +290,7 @@ describe('Server API config storage (Phase 5F — Task F1 schema, consumed by Ta
       sanitizeServerApiConfig({ scheme: 'ftp', serverPort: -1 }, DEFAULT_SERVER_API_CONFIG)
     ).toEqual({
       scheme: 'https',
-      serverPort: 5000,
+      serverPort: 8443,
     });
   });
 

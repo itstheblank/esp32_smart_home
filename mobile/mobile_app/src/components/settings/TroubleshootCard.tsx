@@ -50,25 +50,57 @@ export const TroubleshootCard: React.FC = () => {
 
   const handleCopyDiagnostics = () => {
     const json = formatDiagnosticJson(snapshot);
-    if (
+    triggerFeedback('ui_primary_action');
+    const clipboard =
       typeof navigator !== 'undefined' &&
       navigator.clipboard &&
       typeof navigator.clipboard.writeText === 'function'
-    ) {
-      void navigator.clipboard.writeText(json).catch(() => {});
+        ? navigator.clipboard
+        : null;
+
+    if (!clipboard) {
+      showToast(
+        {
+          type: 'error',
+          priority: TOAST_PRIORITY.ACTION,
+          title: t('diagCopyFailedTitle'),
+          description: t('diagCopyFailedDesc'),
+          dedupeKey: 'diag-copy-failed',
+          durationMs: 3200,
+        },
+        'always'
+      );
+      return;
     }
-    triggerFeedback('ui_primary_action');
-    showToast(
-      {
-        type: 'info',
-        priority: TOAST_PRIORITY.ACTION,
-        title: t('diagCopiedToastTitle'),
-        description: t('diagCopiedToastDesc'),
-        dedupeKey: 'diag-copied',
-        durationMs: 3000,
-      },
-      'always'
-    );
+
+    void clipboard
+      .writeText(json)
+      .then(() => {
+        showToast(
+          {
+            type: 'info',
+            priority: TOAST_PRIORITY.ACTION,
+            title: t('diagCopiedToastTitle'),
+            description: t('diagCopiedToastDesc'),
+            dedupeKey: 'diag-copied',
+            durationMs: 3000,
+          },
+          'always'
+        );
+      })
+      .catch(() => {
+        showToast(
+          {
+            type: 'error',
+            priority: TOAST_PRIORITY.ACTION,
+            title: t('diagCopyFailedTitle'),
+            description: t('diagCopyFailedDesc'),
+            dedupeKey: 'diag-copy-failed',
+            durationMs: 3200,
+          },
+          'always'
+        );
+      });
   };
 
   const healthColor =

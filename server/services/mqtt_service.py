@@ -11,11 +11,15 @@ except ImportError:
 
 try:
     from rich.console import Console
+    from rich.markup import escape as rich_escape
     console = Console()
     HAS_RICH = True
 except ImportError:
     console = None
+    rich_escape = None
     HAS_RICH = False
+
+MAX_MQTT_PAYLOAD_BYTES = 16384
 
 from .log_store import LogStore
 from config import Config, COMMAND_ACTIONS, MAX_COMMAND_PAYLOAD_BYTES, validate_command_payload
@@ -115,11 +119,17 @@ class MqttService:
 
     def _on_message(self, client, userdata, msg) -> None:
         try:
-            payload_str = msg.payload.decode("utf-8")
+            raw_bytes = msg.payload or b""
+            if len(raw_bytes) > MAX_MQTT_PAYLOAD_BYTES:
+                print(f"Dropping oversized MQTT payload ({len(raw_bytes)} bytes) on {msg.topic}")
+                return
+            payload_str = raw_bytes.decode("utf-8")
             try:
                 parsed = json.loads(payload_str)
             except Exception:
                 parsed = {"raw": payload_str}
+            if not isinstance(parsed, dict):
+                return
 
             entry = {
                 "time": datetime.now().strftime("%H:%M:%S"),
@@ -129,7 +139,7 @@ class MqttService:
                 "id": parsed.get("id", ""),
                 "action": parsed.get("action", ""),
                 "success": parsed.get("success", None),
-                "data": parsed.get("data", {}),
+                "data": parsed.get("data", {}) if isinstance(parsed.get("data", {}), dict) else {},
                 "raw": payload_str,
             }
 
@@ -140,12 +150,16 @@ class MqttService:
 
     def _log_to_console(self, topic: str, data: dict, raw_payload: str) -> None:
         timestamp = datetime.now().strftime("%H:%M:%S")
+        def _safe_term(val) -> str:
+            s = "".join(ch if 0x20 <= ord(ch) < 0x7F else " " for ch in str(val))
+            return rich_escape(s) if rich_escape else s
+
         if HAS_RICH and console:
-            device = data.get("device", "-")
-            dev_id = str(data.get("id", "-"))
-            action = data.get("action", "-")
+            device = _safe_term(data.get("device", "-"))
+            dev_id = _safe_term(data.get("id", "-"))
+            action = _safe_term(data.get("action", "-"))
             success = data.get("success")
-            extra_data = json.dumps(data.get("data", {})) if data.get("data") else ""
+            extra_data = _safe_term(json.dumps(data.get("data", {}))) if data.get("data") else ""
 
             if topic == Config.TOPIC_CMD:
                 console.print(
@@ -163,4 +177,4 @@ class MqttService:
                     f"Data={extra_data}"
                 )
         else:
-            print(f"[{timestamp}] [{topic}] {raw_payload}")
+            print(f"[{timestamp}] [{topic}] {_safe_term(raw_payload)}")

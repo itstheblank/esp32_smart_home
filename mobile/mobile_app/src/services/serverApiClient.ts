@@ -22,8 +22,21 @@
  */
 import { RfidCardView } from '@repo/contracts';
 
-export const DEFAULT_SERVER_PORT = 5000;
+export const DEFAULT_SERVER_PORT = 8443;
+export const LEGACY_HTTP_SERVER_PORT = 5000;
 const DEFAULT_TIMEOUT_MS = 8000;
+const MAX_RESPONSE_BYTES = 2_097_152; // 2 MiB ceiling against oversized responses
+const MAX_ERROR_MESSAGE_LENGTH = 200;
+
+export interface HealthStatusResponse {
+  status: string;
+}
+
+export interface AuthStatusResponse {
+  auth_enabled?: boolean;
+  authEnabled?: boolean;
+  profile?: string;
+}
 
 /** Raw log dict shape served by `GET /api/logs` (server/services/mqtt_service.py). */
 export interface ServerLogEntry {
@@ -167,12 +180,21 @@ export interface ServerApiClientOptions {
 
 export type ServerApiScheme = 'http' | 'https';
 
+function isSafeHost(host: string): boolean {
+  if (!host || host.length > 253) return false;
+  // Reject whitespace, control chars, userinfo, query/fragment/path/backslash delimiters
+  if (/[\s\x00-\x1F\x7F@?#\\/]/.test(host)) return false;
+  if (host.startsWith('[')) {
+    return /^\[[0-9a-fA-F:.]+\]$/.test(host);
+  }
+  return /^[a-zA-Z0-9.-]+$/.test(host);
+}
+
 /**
- * Builds the REST base URL from the MQTT broker host configured in Settings:
+ * Builds the REST base URL from the host configured in Settings:
  * trims whitespace, strips any scheme/path/explicit port, and defaults the
- * port to 5000. Phase 5F: the scheme defaults to **https** and is configurable
- * (`http` for local-only debugging). Empty input falls back to the loopback
- * address so callers never build an invalid URL.
+ * port to 8443 (matching Docker Compose hardened HTTPS). Empty or unsafe input
+ * falls back to loopback so callers never build an invalid/malicious URL.
  */
 export function buildServerBaseUrl(
   host: string,
@@ -180,74 +202,171 @@ export function buildServerBaseUrl(
   scheme: ServerApiScheme = 'https'
 ): string {
   const raw = (host ?? '').trim();
-  if (!raw) return `${scheme}://127.0.0.1:${port}`;
+  const safePort = Number.isInteger(port) && port >= 1 && port <= 65535 ? port : DEFAULT_SERVER_PORT;
+  if (!raw) return `${scheme}://127.0.0.1:${safePort}`;
 
-  let hostPart = raw.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, '');
-  hostPart = hostPart.split('/')[0];
-
-  // Bracketed IPv6 literal: keep the brackets, drop any trailing port.
-  if (hostPart.startsWith('[')) {
-    const end = hostPart.indexOf(']');
-    if (end !== -1) hostPart = hostPart.slice(0, end + 1);
-  } else {
-    const colonIndex = hostPart.lastIndexOf(':');
-    if (colonIndex !== -1 && /^\d+$/.test(hostPart.slice(colonIndex + 1))) {
-      hostPart = hostPart.slice(0, colonIndex);
-    }
-  }
-
-  if (!hostPart || hostPart === '[') return `${scheme}://127.0.0.1:${port}`;
-  return `${scheme}://${hostPart}:${port}`;
+  const parsed = parseServerUrlInput(raw);
+  if (!parsed.host || !isSafeHost(parsed.host)) return `${scheme}://127.0.0.1:${safePort}`;
+  return `${scheme}://${parsed.host}:${safePort}`;
 }
 
 export interface ParsedServerUrlInput {
   host: string;
   port?: number;
   scheme?: ServerApiScheme;
+  invalid?: boolean;
 }
 
 /**
- * Phase 5F: parses a pasted "Server URL" input into `{ host, port?, scheme? }`
- * for persistence (host-only storage + scheme/port config fields). Bare hosts
- * pass through with no port/scheme (defaults apply later).
+ * Parses a pasted "Server URL" input into `{ host, port?, scheme? }` for
+ * persistence. Rejects `userinfo@` spoofing, query/fragment/backslash injection,
+ * non-http(s) schemes, and preserves explicit ports on IPv6 literals `[::1]:8443`.
  */
 export function parseServerUrlInput(raw: string): ParsedServerUrlInput {
   const input = (raw ?? '').trim();
   if (!input) return { host: '' };
+  if (/[\x00-\x1F\x7F\s\\]/.test(input)) return { host: '', invalid: true };
 
   let scheme: ServerApiScheme | undefined;
   let rest = input;
   const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//.exec(rest);
   if (schemeMatch) {
-    if (schemeMatch[1].toLowerCase() === 'https') scheme = 'https';
-    else if (schemeMatch[1].toLowerCase() === 'http') scheme = 'http';
+    const lowerScheme = schemeMatch[1].toLowerCase();
+    if (lowerScheme === 'https') scheme = 'https';
+    else if (lowerScheme === 'http') scheme = 'http';
+    else return { host: '', invalid: true };
     rest = rest.slice(schemeMatch[0].length);
   }
 
-  rest = rest.split('/')[0];
+  // Strip path only; query/fragment/userinfo in the authority portion are rejected.
+  const slashIdx = rest.indexOf('/');
+  const authority = slashIdx === -1 ? rest : rest.slice(0, slashIdx);
+  if (!authority || authority.includes('@') || authority.includes('?') || authority.includes('#')) {
+    return { host: '', invalid: true };
+  }
 
-  let host = rest;
+  let host = authority;
   let port: number | undefined;
-  if (host.startsWith('[')) {
-    const end = host.indexOf(']');
-    if (end !== -1) host = host.slice(0, end + 1);
-  } else {
-    const colonIndex = host.lastIndexOf(':');
-    const maybePort = host.slice(colonIndex + 1);
-    if (colonIndex !== -1 && /^\d+$/.test(maybePort)) {
-      const parsed = parseInt(maybePort, 10);
-      if (parsed >= 1 && parsed <= 65535) {
-        host = host.slice(0, colonIndex);
-        port = parsed;
+  if (authority.startsWith('[')) {
+    const end = authority.indexOf(']');
+    if (end === -1) return { host: '', invalid: true };
+    host = authority.slice(0, end + 1);
+    const tail = authority.slice(end + 1);
+    if (tail) {
+      if (!tail.startsWith(':') || !/^\d+$/.test(tail.slice(1))) {
+        return { host: '', invalid: true };
       }
+      const parsedPort = parseInt(tail.slice(1), 10);
+      if (parsedPort < 1 || parsedPort > 65535) return { host: '', invalid: true };
+      port = parsedPort;
+    }
+  } else {
+    const colonIndex = authority.lastIndexOf(':');
+    if (colonIndex !== -1) {
+      const maybePort = authority.slice(colonIndex + 1);
+      if (!/^\d+$/.test(maybePort)) return { host: '', invalid: true };
+      const parsedPort = parseInt(maybePort, 10);
+      if (parsedPort < 1 || parsedPort > 65535) return { host: '', invalid: true };
+      host = authority.slice(0, colonIndex);
+      port = parsedPort;
     }
   }
 
   host = host.trim();
+  if (!isSafeHost(host)) return { host: '', invalid: true };
+
   const result: ParsedServerUrlInput = { host };
   if (port !== undefined) result.port = port;
   if (scheme !== undefined) result.scheme = scheme;
   return result;
+}
+
+/** Formats the active endpoint as `<host>:<port>` for Settings display. */
+export function formatServerEndpointDisplay(
+  config: ServerApiEndpointConfig,
+  fallbackHost: string
+): string {
+  const host = (config.serverHost ?? '').trim() || fallbackHost.trim();
+  if (!host) return '';
+  return `${host}:${config.serverPort}`;
+}
+
+export type ParsedQuickSetup =
+  | {
+      valid: true;
+      host: string;
+      port: number;
+      scheme: ServerApiScheme;
+      token?: string;
+    }
+  | {
+      valid: false;
+      reason: 'empty' | 'format' | 'invalid_url' | 'invalid_token';
+    };
+
+const MAX_QUICK_SETUP_LENGTH = 2048;
+const QUICK_SETUP_TOKEN_PATTERN = /^[\x21-\x7E]{16,256}$/;
+
+/**
+ * Parses a 1-paste setup bundle generated by `scripts/switch-mode.ps1 -CopySetup`:
+ *   - `smarthome://setup?url=https%3A%2F%2F192.168.1.20%3A8443&token=<token>`
+ *   - or JSON `{"url":"https://192.168.1.20:8443","token":"..."}`
+ * Validates host/scheme/port strictly via `parseServerUrlInput` and validates
+ * non-empty tokens against the same 16..256 printable non-whitespace rule as
+ * `ApiTokenSchema`. Never echoes raw token content in errors.
+ */
+export function parseQuickSetupPayload(raw: string): ParsedQuickSetup {
+  const input = (raw ?? '').trim();
+  if (!input) return { valid: false, reason: 'empty' };
+  if (input.length > MAX_QUICK_SETUP_LENGTH || /[\x00-\x1F\x7F]/.test(input)) {
+    return { valid: false, reason: 'format' };
+  }
+
+  let rawUrl: string | null = null;
+  let rawToken: string | null = null;
+
+  if (/^smarthome:\/\/setup\?/i.test(input)) {
+    const queryStr = input.slice(input.indexOf('?') + 1);
+    const params = new URLSearchParams(queryStr);
+    rawUrl = params.get('url');
+    rawToken = params.get('token');
+  } else if (input.startsWith('{') && input.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(input) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { valid: false, reason: 'format' };
+      }
+      const record = parsed as Record<string, unknown>;
+      rawUrl = typeof record.url === 'string' ? record.url : null;
+      rawToken = typeof record.token === 'string' ? record.token : null;
+    } catch {
+      return { valid: false, reason: 'format' };
+    }
+  } else {
+    return { valid: false, reason: 'format' };
+  }
+
+  if (!rawUrl || !rawUrl.trim()) {
+    return { valid: false, reason: 'invalid_url' };
+  }
+  const urlParts = parseServerUrlInput(rawUrl);
+  if (urlParts.invalid || !urlParts.host) {
+    return { valid: false, reason: 'invalid_url' };
+  }
+
+  const scheme: ServerApiScheme = urlParts.scheme ?? 'https';
+  const port =
+    urlParts.port ?? (scheme === 'http' ? LEGACY_HTTP_SERVER_PORT : DEFAULT_SERVER_PORT);
+
+  const trimmedToken = (rawToken ?? '').trim();
+  if (trimmedToken) {
+    if (!QUICK_SETUP_TOKEN_PATTERN.test(trimmedToken)) {
+      return { valid: false, reason: 'invalid_token' };
+    }
+    return { valid: true, host: urlParts.host, port, scheme, token: trimmedToken };
+  }
+
+  return { valid: true, host: urlParts.host, port, scheme };
 }
 
 export interface ServerApiEndpointConfig {
@@ -299,10 +418,10 @@ export class ServerApiClient {
     authToken,
     authTokenProvider,
   }: ServerApiClientOptions) {
-    if (!baseUrl || typeof baseUrl !== 'string') {
-      throw new ServerApiError('ServerApiClient requires a valid baseUrl');
+    if (!baseUrl || typeof baseUrl !== 'string' || !/^https?:\/\//i.test(baseUrl.trim())) {
+      throw new ServerApiError('ServerApiClient requires a valid http(s) baseUrl');
     }
-    this.baseUrl = baseUrl.replace(/\/+$/, '');
+    this.baseUrl = baseUrl.trim().replace(/\/+$/, '');
     this.timeoutMs = timeoutMs;
     // Trimmed once at construction; the token only travels in the
     // Authorization header and is never included in errors or logs.
@@ -362,6 +481,7 @@ export class ServerApiClient {
         method: options.method ?? 'GET',
         headers,
         body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+        redirect: 'error',
         signal: controller.signal,
       });
     } catch (error) {
@@ -373,7 +493,18 @@ export class ServerApiClient {
     }
     clearTimeout(timer);
 
+    const contentLengthHeader = response.headers?.get?.('content-length');
+    if (contentLengthHeader) {
+      const declaredBytes = parseInt(contentLengthHeader, 10);
+      if (Number.isFinite(declaredBytes) && declaredBytes > MAX_RESPONSE_BYTES) {
+        throw new ServerApiError('Server response exceeded maximum allowed size', response.status);
+      }
+    }
+
     const text = await response.text().catch(() => '');
+    if (text.length > MAX_RESPONSE_BYTES) {
+      throw new ServerApiError('Server response exceeded maximum allowed size', response.status);
+    }
     let payload: unknown = null;
     if (text) {
       try {
@@ -389,15 +520,25 @@ export class ServerApiClient {
     return payload as TResponse;
   }
 
+  private sanitizeMessage(raw: string): string {
+    return raw.replace(/[\x00-\x1F\x7F]/g, ' ').trim().slice(0, MAX_ERROR_MESSAGE_LENGTH);
+  }
+
   private extractErrorMessage(payload: unknown, status: number): string {
     if (payload && typeof payload === 'object') {
       const record = payload as Record<string, unknown>;
-      if (typeof record.message === 'string' && record.message.trim()) return record.message;
-      if (typeof record.error === 'string' && record.error.trim()) return record.error;
+      if (typeof record.message === 'string' && record.message.trim()) {
+        return this.sanitizeMessage(record.message);
+      }
+      if (typeof record.error === 'string' && record.error.trim()) {
+        return this.sanitizeMessage(record.error);
+      }
       const nested = record.error;
       if (nested && typeof nested === 'object') {
         const message = (nested as Record<string, unknown>).message;
-        if (typeof message === 'string' && message.trim()) return message;
+        if (typeof message === 'string' && message.trim()) {
+          return this.sanitizeMessage(message);
+        }
       }
     }
     return `Server request failed (HTTP ${status})`;
@@ -411,6 +552,17 @@ export class ServerApiClient {
     if (params.since !== undefined) search.set('since', String(params.since));
     const query = search.toString();
     return query ? `?${query}` : '';
+  }
+
+  // ------------------------------------------------------------------
+  // Health & Auth Probe (Settings live connection test)
+  // ------------------------------------------------------------------
+  async checkHealth(): Promise<HealthStatusResponse> {
+    return this.request<HealthStatusResponse>('/api/health');
+  }
+
+  async checkAuthStatus(): Promise<AuthStatusResponse> {
+    return this.request<AuthStatusResponse>('/api/auth/status');
   }
 
   // ------------------------------------------------------------------

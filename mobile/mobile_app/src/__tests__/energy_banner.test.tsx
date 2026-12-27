@@ -39,31 +39,29 @@ function TestWrapper({
   );
 }
 
-describe('EnergyBanner Prototype-Aligned Component Tests', () => {
-  it('renders energy card title, percentage, and default status correctly in Vietnamese', () => {
+describe('EnergyBanner Real Telemetry Component Tests', () => {
+  it('renders honest disconnected state (no hardcoded fake +35%) in Vietnamese', () => {
     const html = renderToStaticMarkup(
       <TestWrapper initialLang="vi">
         <EnergyBanner />
       </TestWrapper>
     );
 
-    // Tiết Kiệm Năng Lượng
-    expect(html).toContain('Tiết Kiệm Năng Lượng');
-    // Percentage
-    expect(html).toContain('+35%');
-    // ESP32 Status
+    expect(html).toContain('Năng Lượng Chiếu Sáng (24h)');
+    expect(html).not.toContain('+35%');
+    expect(html).toContain('—');
     expect(html).toContain('ESP32:');
   });
 
-  it('renders energy card in English correctly', () => {
+  it('renders explicit override value in English cleanly', () => {
     const html = renderToStaticMarkup(
       <TestWrapper initialLang="en">
-        <EnergyBanner percent="+42%" />
+        <EnergyBanner percent="12.4 Wh" />
       </TestWrapper>
     );
 
-    expect(html).toContain('Energy Saving');
-    expect(html).toContain('+42%');
+    expect(html).toContain('Lighting Energy (24h)');
+    expect(html).toContain('12.4 Wh');
     expect(html).toContain('ESP32:');
   });
 

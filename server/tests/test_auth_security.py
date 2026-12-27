@@ -587,8 +587,8 @@ class TestPhaseEWebTlsCompose:
 
     def test_compose_wires_web_tls_cert_key_and_mounts(self):
         compose = COMPOSE_FILE.read_text(encoding="utf-8")
-        assert "WEB_TLS_CERT=${WEB_TLS_CERT:-/run/certs/server.crt}" in compose
-        assert "WEB_TLS_KEY=${WEB_TLS_KEY:-/run/certs/server.key}" in compose
+        assert "WEB_TLS_CERT=${WEB_TLS_CERT-/run/certs/server.crt}" in compose
+        assert "WEB_TLS_KEY=${WEB_TLS_KEY-/run/certs/server.key}" in compose
         assert "./certs/server.crt:/run/certs/server.crt:ro" in compose
         assert "./certs/server.key:/run/certs/server.key:ro" in compose
 
@@ -1067,6 +1067,28 @@ class TestPhaseACertGeneration:
         assert second.returncode == 0, f"regeneration must overwrite cleanly:\n{second.stderr}"
         self._verify_against_ca(out / "ca.crt", out / "server.crt", out / "broker.crt")
 
+    def test_gen_certs_reuse_ca_and_multi_ip_sans(self, tmp_path):
+        out = tmp_path / "pki"
+        first = self._run_gen_certs("--out-dir", str(out), "192.168.102.160")
+        assert first.returncode == 0, first.stderr
+        ca_before = (out / "ca.crt").read_bytes()
+
+        second = self._run_gen_certs(
+            "--out-dir", str(out), "--reuse-ca", "10.20.30.40,192.168.137.1"
+        )
+        assert second.returncode == 0, second.stderr
+        assert (out / "ca.crt").read_bytes() == ca_before, (
+            "--reuse-ca must preserve the existing root CA"
+        )
+        self._verify_against_ca(
+            out / "ca.crt", out / "server.crt", out / "broker.crt", out / "esp32.crt"
+        )
+        server_text = self._cert_text(out / "server.crt")
+        broker_text = self._cert_text(out / "broker.crt")
+        for ip in ("10.20.30.40", "192.168.137.1"):
+            assert f"IP:{ip}" in server_text
+            assert f"IP:{ip}" in broker_text
+
     def test_gen_certs_fails_fast_on_directory_shaped_targets(self, tmp_path):
         # Docker creates a *directory* on the host for a bind-mount source that
         # does not exist yet (legacy 'docker compose up' without certs/). The
@@ -1544,7 +1566,7 @@ class TestPhaseBComposeSecureDefaults:
         assert "MQTT_PASSWORD=${MQTT_PASSWORD:-${EMQX_SERVER_PASSWORD:-}}" in compose, (
             "the server container must inherit EMQX_SERVER_PASSWORD unless overridden"
         )
-        assert "MQTT_TLS_CA=${MQTT_TLS_CA:-/run/certs/ca.crt}" in compose, (
+        assert "MQTT_TLS_CA=${MQTT_TLS_CA-/run/certs/ca.crt}" in compose, (
             "server must default to the mounted CA for mqtts verification"
         )
         assert "MQTT_TLS_INSECURE=${MQTT_TLS_INSECURE:-false}" in compose, (

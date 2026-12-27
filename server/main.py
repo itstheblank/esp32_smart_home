@@ -148,6 +148,12 @@ def validate_startup_security(
             file=sys.stderr,
         )
         raise SystemExit(1)
+    if profile == "hardened" and len((auth_token or "").strip()) < 32:
+        print(
+            "SECURITY WARNING: SERVER_AUTH_TOKEN is shorter than 32 characters; "
+            "generate a strong secret with: openssl rand -hex 32",
+            file=sys.stderr,
+        )
     cors_entries = {
         entry.strip() for entry in (cors_allowed_origins or "").split(",")
     }

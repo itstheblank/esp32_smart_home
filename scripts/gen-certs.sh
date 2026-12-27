@@ -16,11 +16,16 @@
 #   README.md                which component needs which file
 #
 # Usage:
-#   scripts/gen-certs.sh [--out-dir <dir>] [<lan-ip>]
+#   scripts/gen-certs.sh [--out-dir <dir>] [--reuse-ca] [<lan-ip[,ip2,...]>]
 #
-#     <lan-ip>   optional LAN IPv4 (e.g. 192.168.1.20) added to the server
-#                cert SANs so phones on the same Wi-Fi can trust the server
-#     --out-dir  output directory (default: <repo>/certs, which is gitignored)
+#     <lan-ip>     optional IPv4 or comma-separated IPv4 list (e.g.
+#                  192.168.1.20 or 192.168.1.20,192.168.137.1) added to server
+#                  and broker cert SANs so phones & ESP32 on Wi-Fi/Hotspot trust
+#                  the stack
+#     --reuse-ca   keep existing ca.key/ca.crt when present and only re-issue
+#                  leaf certs (avoids re-installing ca.crt on phones & ESP32
+#                  when switching demo Wi-Fi networks)
+#     --out-dir    output directory (default: <repo>/certs, which is gitignored)
 #
 # Private keys are written unencrypted (headless-friendly) but chmod 0600 and
 # the whole certs/ directory is gitignored. Never commit or ship *.key files.
@@ -32,16 +37,18 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 OUT_DIR=""
 LAN_IP=""
+REUSE_CA="false"
 
 log() { echo "[gen-certs] $*"; }
 die() { echo "[gen-certs] ERROR: $*" >&2; exit 1; }
 
 usage() {
     cat <<'USAGE'
-Usage: scripts/gen-certs.sh [--out-dir <dir>] [<lan-ip>]
+Usage: scripts/gen-certs.sh [--out-dir <dir>] [--reuse-ca] [<lan-ip[,ip2,...]>]
 
-  <lan-ip>    optional LAN IPv4 (e.g. 192.168.1.20) added to the server cert SANs
-  --out-dir   output directory (default: <repo>/certs)
+  <lan-ip>     optional IPv4 or comma-separated IPv4 list added to cert SANs
+  --reuse-ca   preserve existing ca.key/ca.crt and re-sign only leaf certs
+  --out-dir    output directory (default: <repo>/certs)
 USAGE
 }
 
@@ -54,6 +61,10 @@ while [ $# -gt 0 ]; do
             ;;
         --out-dir=*)
             OUT_DIR="${1#*=}"
+            shift
+            ;;
+        --reuse-ca)
+            REUSE_CA="true"
             shift
             ;;
         -h | --help)
@@ -90,8 +101,26 @@ validate_ipv4() {
     done
 }
 
+LAN_IPS=()
 if [ -n "$LAN_IP" ]; then
-    validate_ipv4 "$LAN_IP" || die "LAN argument '$LAN_IP' is not a valid IPv4 address"
+    IFS=',' read -r -a raw_ips <<<"$LAN_IP"
+    for raw_ip in "${raw_ips[@]}"; do
+        [ -n "$raw_ip" ] || die "LAN argument '$LAN_IP' contains an empty IPv4 entry"
+        validate_ipv4 "$raw_ip" || die "LAN argument '$raw_ip' is not a valid IPv4 address"
+        if [ "$raw_ip" = "127.0.0.1" ]; then
+            continue
+        fi
+        duplicate="false"
+        for existing_ip in "${LAN_IPS[@]+"${LAN_IPS[@]}"}"; do
+            if [ "$existing_ip" = "$raw_ip" ]; then
+                duplicate="true"
+                break
+            fi
+        done
+        if [ "$duplicate" = "false" ]; then
+            LAN_IPS+=("$raw_ip")
+        fi
+    done
 fi
 
 # -----------------------------------------------------------------------------
@@ -132,14 +161,23 @@ log "Output directory: $OUT_DIR"
 
 # -----------------------------------------------------------------------------
 # 1. Root CA: 4096-bit RSA, 10 years, CN=SmartHome Root CA
+#    When --reuse-ca is passed and a valid ca.key + ca.crt pair already exists,
+#    preserve it so phones & ESP32 devices keep trusting the same CA across
+#    Wi-Fi venue switches.
 # -----------------------------------------------------------------------------
-log "Generating root CA (CN=SmartHome Root CA, 4096-bit RSA, 10 years)..."
-run_openssl openssl genrsa -out "$OUT_DIR/ca.key" 4096
-run_openssl openssl req -x509 -new -key "$OUT_DIR/ca.key" -sha256 -days 3650 \
-    -subj "/CN=SmartHome Root CA" \
-    -addext "basicConstraints=critical,CA:TRUE" \
-    -addext "keyUsage=critical,keyCertSign,cRLSign" \
-    -out "$OUT_DIR/ca.crt"
+if [ "$REUSE_CA" = "true" ] && [ -s "$OUT_DIR/ca.key" ] && [ -s "$OUT_DIR/ca.crt" ]; then
+    run_openssl openssl x509 -in "$OUT_DIR/ca.crt" -noout
+    run_openssl openssl rsa -in "$OUT_DIR/ca.key" -check -noout >/dev/null
+    log "Reusing existing root CA at $OUT_DIR/ca.crt (zero CA churn)."
+else
+    log "Generating root CA (CN=SmartHome Root CA, 4096-bit RSA, 10 years)..."
+    run_openssl openssl genrsa -out "$OUT_DIR/ca.key" 4096
+    run_openssl openssl req -x509 -new -key "$OUT_DIR/ca.key" -sha256 -days 3650 \
+        -subj "/CN=SmartHome Root CA" \
+        -addext "basicConstraints=critical,CA:TRUE" \
+        -addext "keyUsage=critical,keyCertSign,cRLSign" \
+        -out "$OUT_DIR/ca.crt"
+fi
 
 issue_leaf() {
     # issue_leaf <name> <cn> <sans> <eku>
@@ -164,19 +202,16 @@ EXT
 }
 
 SERVER_SANS="DNS:localhost,DNS:smart-home-server.local,IP:127.0.0.1"
-if [ -n "$LAN_IP" ]; then
-    SERVER_SANS="$SERVER_SANS,IP:$LAN_IP"
-fi
-
 # Phase E review C1: docker-compose points the web server at MQTT_BROKER=broker
 # (the compose service name; container_name smart-home-emqx resolves too), so
 # the broker leaf must carry those DNS SANs or paho's hostname verification
 # fails on every mqtts:// connection. localhost covers loopback probes and
-# the optional LAN IP covers direct Wi-Fi access from ESP32/mobile devices.
+# the optional LAN IPs cover direct Wi-Fi / Hotspot access from ESP32 & mobile.
 BROKER_SANS="DNS:broker.smart-home.local,DNS:broker,DNS:smart-home-emqx,DNS:localhost,IP:127.0.0.1"
-if [ -n "$LAN_IP" ]; then
-    BROKER_SANS="$BROKER_SANS,IP:$LAN_IP"
-fi
+for ip in "${LAN_IPS[@]+"${LAN_IPS[@]}"}"; do
+    SERVER_SANS="$SERVER_SANS,IP:$ip"
+    BROKER_SANS="$BROKER_SANS,IP:$ip"
+done
 
 # 2. Server certificate (browser/mobile HTTPS against the Python server)
 issue_leaf server "smart-home-server.local" "$SERVER_SANS" "serverAuth"
@@ -195,8 +230,10 @@ Everything in this directory is **gitignored** — never commit private keys.
 
 Regenerate from the repository root:
 
-    scripts/gen-certs.sh                 # default: <repo>/certs
-    scripts/gen-certs.sh 192.168.1.20    # add your LAN IP to the server cert SANs
+    scripts/gen-certs.sh                              # default: <repo>/certs
+    scripts/gen-certs.sh 192.168.1.20                 # add your LAN IP to cert SANs
+    scripts/gen-certs.sh --reuse-ca 192.168.1.20      # keep existing ca.crt, re-sign leaves only
+    scripts/gen-certs.sh --reuse-ca 192.168.1.20,192.168.137.1  # Wi-Fi + Hotspot SANs
     scripts/gen-certs.sh --out-dir /tmp/pki
 
 ## Who needs which file

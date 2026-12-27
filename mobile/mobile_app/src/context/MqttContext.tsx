@@ -213,6 +213,7 @@ export const MqttProvider: React.FC<{
 
         const stream = new ServerStreamClient({
           url: streamUrl,
+          jitterRatio: 0.2,
           tokenProvider: () => apiClient.getToken(),
           onEntry: (entry: ServerLogEntry) => {
             if (!sessionGuardRef.current.isCurrent(gen)) return;

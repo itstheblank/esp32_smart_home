@@ -8,5 +8,8 @@ allowBuilds:
 
 overrides:
   cross-spawn: ^7.1.2
+  domutils: ">=4.1.0"
+  vite: ">=8.3.7"
   ws@<8.0.0: ^7.5.15
   ws@>=8.0.0: ^8.23.2
+  zod: ">=4.6.6"

@@ -7,12 +7,13 @@
  * requires the CURRENT PIN) stores the stretched hash in SecureStore, then it
  * is cleared from memory.
  */
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { StyleSheet, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
-import { PinSchema } from '@repo/validators';
+import { PinSchema, isWeakPin } from '@repo/validators';
 import { useTheme } from '../../context/ThemeContext';
 import { useI18n } from '../../context/I18nContext';
 import { useAuth } from '../../context/AuthContext';
+import { remainingLockoutMs } from '../../services/unlockGate';
 import { radius, spacing } from '@repo/design-tokens';
 
 export const PinEnrollmentForm: React.FC<{
@@ -22,7 +23,7 @@ export const PinEnrollmentForm: React.FC<{
 }> = ({ onDone, mode = 'enroll' }) => {
   const { theme } = useTheme();
   const { t } = useI18n();
-  const { setPin, changePin, biometricAvailable, biometricEnabled, setBiometricEnabled } =
+  const { setPin, changePin, biometricAvailable, biometricEnabled, setBiometricEnabled, lockout } =
     useAuth();
   const isChange = mode === 'change';
 
@@ -31,15 +32,30 @@ export const PinEnrollmentForm: React.FC<{
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!isChange || lockout.lockedUntilMs <= Date.now()) return;
+    setNowMs(Date.now());
+    const ticker = setInterval(() => setNowMs(Date.now()), 500);
+    return () => clearInterval(ticker);
+  }, [isChange, lockout.lockedUntilMs]);
+
+  const lockedMs = isChange ? remainingLockoutMs(lockout, nowMs) : 0;
+  const locked = lockedMs > 0;
 
   const handleSave = () => {
-    if (submitting) return;
+    if (submitting || locked) return;
     if (isChange && !PinSchema.safeParse(currentPin).success) {
       setError(t('authPinWrong'));
       return;
     }
     if (!PinSchema.safeParse(pin).success) {
       setError(t('authPinInvalid'));
+      return;
+    }
+    if (isWeakPin(pin)) {
+      setError(t('authPinWeak'));
       return;
     }
     if (pin !== confirm) {
@@ -106,7 +122,13 @@ export const PinEnrollmentForm: React.FC<{
         testID="pinEnrollConfirm"
       />
 
-      {error ? <Text style={[styles.error, { color: '#EF4444' }]}>{error}</Text> : null}
+      {locked ? (
+        <Text style={[styles.error, { color: '#EF4444' }]}>
+          {t('authLockedOut', { sec: Math.ceil(lockedMs / 1000) })}
+        </Text>
+      ) : error ? (
+        <Text style={[styles.error, { color: '#EF4444' }]}>{error}</Text>
+      ) : null}
 
       {biometricAvailable ? (
         <View style={styles.bioRow}>
@@ -135,7 +157,7 @@ export const PinEnrollmentForm: React.FC<{
           },
         ]}
         onPress={handleSave}
-        disabled={pin.length === 0 || submitting}
+        disabled={locked || pin.length === 0 || submitting}
         activeOpacity={0.85}
         testID="pinEnrollSave"
       >

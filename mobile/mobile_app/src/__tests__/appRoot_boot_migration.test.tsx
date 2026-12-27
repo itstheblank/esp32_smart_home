@@ -54,8 +54,14 @@ vi.mock('../context/FeedbackContext', () => ({
   useFeedback: () => ({ activeToast: null, dismissToast: vi.fn(), triggerFeedback: vi.fn() }),
 }));
 
+const mqttMocks = vi.hoisted(() => ({
+  connect: vi.fn(),
+  disconnect: vi.fn(),
+}));
+
 vi.mock('../context/MqttContext', () => ({
   MqttProvider: ({ children }: Children) => React.createElement('div', null, children),
+  useMqtt: () => mqttMocks,
 }));
 
 vi.mock('../context/ServerApiContext', () => ({
@@ -117,5 +123,12 @@ describe('AppRoot boot-time legacy migrations (Round 1 review — WSS→SSE clea
     await waitFor(() => expect(mocks.migrateSecretsToSecureStorage).toHaveBeenCalledTimes(1));
     // Let the rejected promise settle: no unhandled rejection escapes boot
     await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+  it('[Boot][Security][H-6] never calls mqtt.connect() before SplashScreen verification completes', async () => {
+    mqttMocks.connect.mockClear();
+    render(<AppRoot />);
+    await waitFor(() => expect(mocks.migrateSecretsToSecureStorage).toHaveBeenCalledTimes(1));
+    expect(mqttMocks.connect).not.toHaveBeenCalled();
   });
 });

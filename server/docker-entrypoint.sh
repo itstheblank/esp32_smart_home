@@ -5,6 +5,8 @@
 # the example rule set and RFID whitelist instead of empty ones. Runtime
 # changes to those files live only on the host volume.
 set -e
+# Restrict permissions on runtime SQLite DBs / seeded config files (0600/0700).
+umask 077
 
 seed_example_file() {
     # $1 = runtime file path, $2 = example file path, $3 = human-readable label

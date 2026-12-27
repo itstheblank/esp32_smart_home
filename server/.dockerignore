@@ -9,5 +9,14 @@ __pycache__
 __pycache__/
 tests/
 data/rules.json
+data/rfid_cards.json
+data/*.db
+data/*.db-wal
+data/*.db-shm
+.env
+.env.*
+*.key
+*.pem
+*.crt
 README.md
 Dockerfile

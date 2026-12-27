@@ -113,10 +113,14 @@ function buildIntentCommand(intentKey: VoiceIntentKey): MqttCommandPayload {
   }
 }
 
+/** Negation tokens that must prevent accidental actuator execution (L-1). */
+const NEGATION_PATTERN = /(^| )(don t|dont|do not|not|never|no|dung|khong|chua)( |$)/;
+
 /**
  * Parses a transcript into a `VoiceParseResult`.
  *
  * - Empty (or punctuation-only) input → `{ matched: false, reason: 'empty' }`.
+ * - Negated phrases (e.g. "don't open door", "đừng mở cửa") → `{ matched: false, reason: 'unsupported' }`.
  * - Unrelated ambient chatter → `{ matched: false, reason: 'unsupported' }`.
  * - Conflicting actions in one phrase (e.g. "bật đèn tắt đèn") →
  *   `{ matched: false, reason: 'unsupported' }` — never a lucky DOOR OPEN.
@@ -127,6 +131,9 @@ export function parseVoiceCommand(transcript: string): VoiceParseResult {
   const normalizedTranscript = normalizeTranscript(transcript);
   if (!normalizedTranscript) {
     return { matched: false, reason: 'empty', normalizedTranscript };
+  }
+  if (NEGATION_PATTERN.test(normalizedTranscript)) {
+    return { matched: false, reason: 'unsupported', normalizedTranscript };
   }
 
   const matchedIntents = new Set<VoiceIntentKey>();
