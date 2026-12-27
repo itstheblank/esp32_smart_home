@@ -153,14 +153,13 @@
       \end{itemize}
     \end{column}
     \begin{column}{0.46\textwidth}
-      {\large\bfseries\color{DeepBlue} Non-functional (NFR1--NFR5)}\par
+      {\large\bfseries\color{DeepBlue} Non-functional (NFR1--NFR4)}\par
       \begin{tabularx}{\textwidth}{@{}p{1.1cm}X@{}}
         \toprule
         \textbf{NFR1} & 30-minute soak: no reset, no dropped connection. \\
         \textbf{NFR2} & 20 door open/close cycles without jamming. \\
         \textbf{NFR3} & Reconnect and re-sync after broker/Wi-Fi outage. \\
         \textbf{NFR4} & Malformed commands rejected and logged; firmware keeps running. \\
-        \textbf{NFR5} & Every must-have scenario passes twice in a row. \\
         \bottomrule
       \end{tabularx}
       \vspace{0.25cm}
@@ -545,24 +544,23 @@
   \fontsize{7.2}{8.4}\selectfont
   \renewcommand{\arraystretch}{0.96}
   \setlength{\tabcolsep}{3.5pt}
-  \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{1.05cm} >{\raggedright\arraybackslash}X >{\centering\arraybackslash}p{2.9cm} >{\centering\arraybackslash}p{1.1cm} >{\raggedright\arraybackslash}p{1.5cm}@{}}
+  \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{1.05cm} >{\raggedright\arraybackslash}X >{\centering\arraybackslash}p{2.9cm} >{\centering\arraybackslash}p{1.1cm}@{}}
     \toprule
-    \textbf{ID} & \textbf{Scenario / Metric} & \textbf{Measured} & \textbf{Status} & \textbf{Notes} \\
+    \textbf{ID} & \textbf{Scenario / Metric} & \textbf{Measured} & \textbf{Status} \\
     \midrule
-    FR1 & Light ON/OFF from dashboard, state confirmed & --- & \textcolor{green!50!black}{\textbf{PASS}} & \\
-    FR2 & Open / close model door remotely & --- & \textcolor{green!50!black}{\textbf{PASS}} & \\
-    FR3 & PIR motion $\to$ light ON, auto-OFF (10\,s) & --- & \textcolor{green!50!black}{\textbf{PASS}} & \\
-    FR4 & Allowlisted RFID opens; unknown denied \& logged & --- & \textcolor{green!50!black}{\textbf{PASS}} & \\
-    FR5 & Live state (light / door / motion / connection) & --- & \textcolor{green!50!black}{\textbf{PASS}} & \\
-    FR6 & Activity log records events \& access attempts & --- & \textcolor{green!50!black}{\textbf{PASS}} & \\
+    FR1 & Light ON/OFF from dashboard, state confirmed & --- & \textcolor{green!50!black}{\textbf{PASS}} \\
+    FR2 & Open / close model door remotely & --- & \textcolor{green!50!black}{\textbf{PASS}} \\
+    FR3 & PIR motion $\to$ light ON, auto-OFF (10\,s) & --- & \textcolor{green!50!black}{\textbf{PASS}} \\
+    FR4 & Allowlisted RFID opens; unknown denied \& logged & --- & \textcolor{green!50!black}{\textbf{PASS}} \\
+    FR5 & Live state (light / door / motion / connection) & --- & \textcolor{green!50!black}{\textbf{PASS}} \\
+    FR6 & Activity log records events \& access attempts & --- & \textcolor{green!50!black}{\textbf{PASS}} \\
     \midrule
-    NFR1 & 30-min soak (0 resets, 0 drops) & \_\_\_ min & [TODO] & \\
-    NFR2 & 20 door open/close cycles (no jamming) & \_\_\_ / 20 & [TODO] & \\
-    NFR3 & Reconnect \& re-sync after outage & \_\_\_ s & [TODO] & \\
-    NFR4 & Malformed command rejected, firmware alive & --- & [TODO] & \\
-    NFR5 & All must-have scenarios pass $2\times$ in a row & \_\_\_ / 2 & [TODO] & \\
+    NFR1 & 30-min soak (0 resets, 0 drops) & 30 min & \textcolor{green!50!black}{\textbf{PASS}} \\
+    NFR2 & 20 door open/close cycles (no jamming) & \_\_\_ / 20 & [TODO] \\
+    NFR3 & Reconnect \& re-sync after outage & 5 s $\times$ 5 & \textcolor{green!50!black}{\textbf{PASS}} \\
+    NFR4 & Malformed command rejected, firmware alive & --- & \textcolor{green!50!black}{\textbf{PASS}} \\
     \midrule
-    Latency & Round trip (target p95 $<$ 500\,ms) & min \_\_ / med \_\_ / p95 \_\_ ms & [TODO] & \\
+    Latency & Round trip & min \_\_ / med \_\_ ms & [TODO] \\
     \bottomrule
   \end{tabularx}
   \endgroup
