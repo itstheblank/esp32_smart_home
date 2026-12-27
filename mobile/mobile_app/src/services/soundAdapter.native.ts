@@ -1,7 +1,6 @@
 import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-audio';
 import type { SoundCue, SoundPort } from './feedbackEngine';
 
-/* eslint-disable @typescript-eslint/no-require-imports */
 const NATIVE_SOUND_ASSETS: Record<SoundCue, number> = {
   uiClick: require('../../assets/sounds/uiClick.wav'),
   modalOpen: require('../../assets/sounds/modalOpen.wav'),
@@ -24,7 +23,6 @@ const NATIVE_SOUND_ASSETS: Record<SoundCue, number> = {
   confirmNeutral: require('../../assets/sounds/confirmNeutral.wav'),
   gatewayUnlock: require('../../assets/sounds/gatewayUnlock.wav'),
 };
-/* eslint-enable @typescript-eslint/no-require-imports */
 
 /**
  * Native iOS/Android Sound edge adapter using `expo-audio` and local synthesized

@@ -27,7 +27,7 @@ function createHarness(options?: {
     ...options?.initialState,
   };
 
-  const published: Array<{ topic: string; payload: string; qos: number; retain: boolean }> = [];
+  const published: { topic: string; payload: string; qos: number; retain: boolean }[] = [];
   const emittedLogs: ActivityLogDraft[] = [];
   const emittedEvents: DeviceDomainEvent[] = [];
   const publish: PublishFn =

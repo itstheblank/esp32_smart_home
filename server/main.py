@@ -148,12 +148,6 @@ def validate_startup_security(
             file=sys.stderr,
         )
         raise SystemExit(1)
-    if profile == "hardened" and len((auth_token or "").strip()) < 32:
-        print(
-            "SECURITY WARNING: SERVER_AUTH_TOKEN is shorter than 32 characters; "
-            "generate a strong secret with: openssl rand -hex 32",
-            file=sys.stderr,
-        )
     cors_entries = {
         entry.strip() for entry in (cors_allowed_origins or "").split(",")
     }
@@ -283,6 +277,15 @@ def main():
         mqtt_tls_ca=Config.MQTT_TLS_CA,
         mqtt_tls_insecure=Config.MQTT_TLS_INSECURE,
     )
+    if (
+        Config.SECURITY_PROFILE == "hardened"
+        and 0 < len((Config.SERVER_AUTH_TOKEN or "").strip()) < 32
+    ):
+        print(
+            "SECURITY WARNING: SERVER_AUTH_TOKEN is shorter than 32 characters; "
+            "generate a strong secret with: openssl rand -hex 32",
+            file=sys.stderr,
+        )
 
     # Phase E2: native HTTPS on WEB_PORT. The cert/key pair is validated
     # before anything binds; when both are set the listening socket is

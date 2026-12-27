@@ -43,7 +43,9 @@ describe('SecureStorage adapter (Phase 5F — Task F1)', () => {
   const originalOs = Platform.OS;
   const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    await AsyncStorage.clear();
+    if (typeof window !== 'undefined' && window.localStorage) window.localStorage.clear();
     secureStorageTestReset();
     Platform.OS = originalOs;
     warnSpy.mockClear();

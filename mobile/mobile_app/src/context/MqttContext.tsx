@@ -108,6 +108,7 @@ export const MqttProvider: React.FC<{
   // so we never stall 10s trying the fallback IP before the user's saved LAN IP loads (M-07).
   const [configHydrated, setConfigHydrated] = useState<boolean>(() => Platform.OS === 'web');
   const userEditedConfigRef = useRef(false);
+  const initialConfigRef = useRef(initialConfig);
 
   useEffect(() => {
     let active = true;
@@ -115,7 +116,10 @@ export const MqttProvider: React.FC<{
       .then((saved) => {
         if (active && !userEditedConfigRef.current) {
           setConfig((prev) =>
-            sanitizeBrokerConfig({ ...prev, ...saved, ...initialConfig }, sessionDefaults)
+            sanitizeBrokerConfig(
+              { ...prev, ...saved, ...initialConfigRef.current },
+              sessionDefaults
+            )
           );
         }
       })
@@ -409,7 +413,7 @@ export const MqttProvider: React.FC<{
       }
     };
 
-    const cleanups: Array<() => void> = [];
+    const cleanups: (() => void)[] = [];
 
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
       const onOnline = () => {

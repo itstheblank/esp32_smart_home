@@ -1,3 +1,7 @@
+import React from 'react';
+import { vi } from 'vitest';
+import { createHash, randomBytes } from 'node:crypto';
+
 (globalThis as any).__DEV__ = true;
 
 // Web-storage shim (mirrors browser window.localStorage). Replaces the old
@@ -17,10 +21,6 @@ if (typeof (globalThis as any).window === 'undefined') {
     },
   };
 }
-
-import React from 'react';
-import { vi } from 'vitest';
-import { createHash, randomBytes } from 'node:crypto';
 
 /**
  * expo-crypto double (Phase 5G): delegates to node:crypto so tests exercise

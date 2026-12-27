@@ -17,7 +17,7 @@ function createTestRig(initialCfg: Partial<SensoryConfig> = {}) {
   let now = 0;
   let config: SensoryConfig = { ...DEFAULT_SENSORY_CONFIG, ...initialCfg };
   const hapticsCalls: HapticPattern[] = [];
-  const soundCalls: Array<{ cue: SoundCue; gain: number }> = [];
+  const soundCalls: { cue: SoundCue; gain: number }[] = [];
 
   const haptics: HapticsPort = {
     trigger: vi.fn((pattern) => {

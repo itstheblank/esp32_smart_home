@@ -13,7 +13,7 @@ interface RobotAvatarProps {
 export const RobotAvatar: React.FC<RobotAvatarProps> = ({ size = 44, onPress }) => {
   const { isConnected } = useMqtt();
   const { esp32Online } = useDevice();
-  const { theme, isDarkMode } = useAppTheme();
+  const { theme } = useAppTheme();
 
   const isHealthy = isConnected && esp32Online;
   const statusColor = isHealthy ? '#22C55E' : isConnected ? '#FFC700' : '#EF4444';
