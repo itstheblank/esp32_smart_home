@@ -18,6 +18,9 @@ services:
       # never hardcode production secrets in git — set them in a .env file).
       - EMQX_ESP32_PASSWORD=${EMQX_ESP32_PASSWORD:-}
       - EMQX_SERVER_PASSWORD=${EMQX_SERVER_PASSWORD:-}
+      # Required by EMQX when EMQX_SECURITY_PROFILE=hardened (refuses the
+      # default Erlang cookie). Generate with `openssl rand -hex 32`.
+      - EMQX_NODE__COOKIE=${EMQX_NODE__COOKIE:-}
       # Phase 5A Task A2 introduced the MQTTS listener (8883); Phase E1 Task E1
       # flips it ON by default so the server container can
       # speak mqtts://:8883 with its mounted CA (see MQTT_TLS_CA below). The

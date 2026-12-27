@@ -100,7 +100,7 @@
   \endgroup
 \end{frame}
 
-\begin{frame}{1. Problem Statement \& Objectives}
+\begin{frame}{Problem Statement}
   \small
   \begingroup
   \setlength{\parskip}{0.18em}
@@ -132,7 +132,7 @@
   \endgroup
 \end{frame}
 
-\begin{frame}{2. Requirements Summary}
+\begin{frame}{Requirements}
   \footnotesize
   \setlength{\parskip}{0.15em}
   \begin{columns}[T,onlytextwidth]
@@ -170,7 +170,7 @@
   \end{columns}
 \end{frame}
 
-\begin{frame}{3. Architecture}
+\begin{frame}{Architecture}
   \centering
   \resizebox{\textwidth}{!}{%
   \begin{tikzpicture}[
@@ -193,19 +193,19 @@
     % ---------- 2. Gateway layer
     \draw[layerbox] (4.30,-2.05) rectangle (6.30,2.05);
     \node[font=\scriptsize\bfseries, text=DeepBlue] at (5.30,1.80) {2. Gateway};
-    \node[comp, text width=1.6cm] (esp) at (5.30,0.1) {WT32-ETH01{\tiny\\ non-blocking loop}};
+    \node[comp, text width=1.6cm] (esp) at (5.30,0.1) {WT32-ETH01};
 
     % ---------- 3. Server layer
     \draw[layerbox] (7.65,-2.05) rectangle (10.45,2.05);
     \node[font=\scriptsize\bfseries, text=DeepBlue] at (9.05,1.80) {3. Server layer};
-    \node[comp, text width=1.9cm] (emqx)  at (9.05, 0.90) {EMQX broker{\tiny\\ auth + role ACL}};
-    \node[comp, text width=1.9cm] (srv)   at (9.05,-0.45) {Python server{\tiny\\ rules + SQLite}};
+    \node[comp, text width=1.9cm] (emqx)  at (9.05, 0.90) {EMQX broker};
+    \node[comp, text width=1.9cm] (srv)   at (9.05,-0.45) {Python server};
 
     % ---------- 4. Application layer
     \draw[layerbox] (11.80,-2.05) rectangle (14.95,2.05);
     \node[font=\scriptsize\bfseries, text=DeepBlue] at (13.375,1.80) {4. Application};
-    \node[comp, text width=2.2cm] (mobile) at (13.375, 0.90) {Mobile app{\tiny\\ Expo / RN}};
-    \node[comp, text width=2.2cm] (web)    at (13.375,-0.45) {Web dashboard{\tiny\\ browser client}};
+    \node[comp, text width=2.2cm] (mobile) at (13.375, 0.90) {Mobile app};
+    \node[comp, text width=2.2cm] (web)    at (13.375,-0.45) {Web dashboard};
 
     % ---------- device <-> gateway wiring
     \draw[one] (4.30,0.25) -- (2.65, 1.24);
@@ -215,22 +215,22 @@
     \node[hoplab] at (3.62,1.80) {GPIO / SPI};
 
     % ---------- gateway <-> broker
-    \draw[conn] (6.30,0.00) -- (7.65,0.00);
-    \node[hoplab] at (6.975,0.38) {MQTTS :8883};
+    \draw[conn] (esp.east) -- (emqx.west);
+    \node[hoplab, fill=white, inner sep=1pt] at (6.975,0.92) {MQTTS :8883};
 
     % ---------- inside server
-    \draw[conn] (9.05,0.55) -- (9.05,-0.10);
+    \draw[conn] (emqx.south) -- (srv.north);
     \node[hoplab, anchor=west] at (9.17,0.22) {MQTTS};
 
-    % ---------- server layer <-> application layer
-    \draw[conn] (10.45,0.00) -- (11.80,0.00);
-    \node[hoplab] at (11.125,0.38) {HTTPS :8443};
-    \node[font=\tiny, text=AccentRed] at (11.125,-0.28) {Bearer + SSE};
+    % ---------- Python server <-> application layer
+    \draw[conn] (srv.east) -- (11.80,-0.45);
+    \node[hoplab] at (11.125,-0.12) {HTTPS :8443};
+    \node[font=\tiny, text=AccentRed] at (11.125,-0.78) {Bearer + SSE};
   \end{tikzpicture}%
   }
 \end{frame}
 
-\begin{frame}{4. Hardware Design \& Bill of Materials}
+\begin{frame}{Hardware}
   \fontsize{9}{10.5}\selectfont
   \setlength{\parskip}{0.15em}
   \begin{columns}[T,onlytextwidth]
@@ -277,7 +277,7 @@
   \end{columns}
 \end{frame}
 
-\begin{frame}{5. Model House Circuit}
+\begin{frame}{Hardware}
   \centering
   \begin{minipage}{0.54\textwidth}
     \centering
@@ -303,7 +303,7 @@
   \end{minipage}
 \end{frame}
 
-\begin{frame}{6. MQTT Contract}
+\begin{frame}{MQTT Contract}
   \begingroup
   \fontsize{7.5}{9.2}\selectfont
   \setlength{\parskip}{0.12em}
@@ -346,7 +346,7 @@
   \endgroup
 \end{frame}
 
-\begin{frame}{7. Rules Engine}
+\begin{frame}{Rules Engine}
   \small
   \begin{block}{Rule shape (persisted in \texttt{server/data/rules.json})}
     \texttt{match} (device, id) $\to$ \texttt{conditions} (AND/OR) $\to$
@@ -376,7 +376,7 @@
   \end{columns}
 \end{frame}
 
-\begin{frame}{8. Backend Server \& Web Dashboard}
+\begin{frame}{Backend \& Web}
   \centering
   \begin{minipage}{0.60\textwidth}
     \centering
@@ -400,7 +400,7 @@
   \end{minipage}
 \end{frame}
 
-\begin{frame}{9. Mobile Application (Expo SDK 58)}
+\begin{frame}{Mobile App}
   \centering
   \begin{minipage}{0.46\textwidth}
     \centering
@@ -428,40 +428,102 @@
   \end{minipage}
 \end{frame}
 
-\begin{frame}{10. End-to-End Security Design}
-  \small
+\begin{frame}{Security}
+  \footnotesize
+  \setlength{\leftmargini}{1.2em}
   \begin{columns}[T,onlytextwidth]
-    \begin{column}{0.48\textwidth}
-      {\bfseries\color{DeepBlue} Transport \& broker}\par
-      \begin{itemize}
-        \item Internal PKI (\texttt{scripts/gen-certs.sh}); TLS on every
-          hop: MQTTS \textbf{:8883}, HTTPS \textbf{:8443}
-          (mobile SSE/REST).
-        \item EMQX authentication + \textbf{non-superuser roles} (ESP32,
-          server), ACL limited to \texttt{smarthome/\#}; anonymous
-          connections denied.
-        \item Hardened-by-default; plaintext legacy profile only via
-          explicit \texttt{EMQX\_SECURITY\_PROFILE=legacy}.
-      \end{itemize}
+    \begin{column}{0.485\textwidth}
+      \begin{block}{\small\strut 1. Mobile App \& Web}
+        \begin{minipage}[t][1.42cm][t]{\linewidth}
+        \begin{itemize}\setlength{\itemsep}{3pt}
+          \item Local device unlock (PIN / biometric).
+          \item Token-based authentication.
+        \end{itemize}
+        \end{minipage}
+      \end{block}
     \end{column}
-    \begin{column}{0.48\textwidth}
-      {\bfseries\color{DeepBlue} Application \& device}\par
-      \begin{itemize}
-        \item Bearer-authenticated API with rate limiting and a durable
-          audit log.
-        \item SSRF-guarded webhook egress (DNS-pinned connect).
-        \item Mobile: PIN / biometric gate, secrets in SecureStore.
-        \item OTA lockdown: off by default, build-flag opt-in, mandatory
-          password --- fail-closed without one.
-      \end{itemize}
+    \begin{column}{0.485\textwidth}
+      \begin{block}{\small\strut 2. Python Server}
+        \begin{minipage}[t][1.42cm][t]{\linewidth}
+        \begin{itemize}\setlength{\itemsep}{3pt}
+          \item Bearer token authentication.
+          \item Strict CORS \& per-IP rate limiting.
+          \item SSRF protection \& audit logging.
+        \end{itemize}
+        \end{minipage}
+      \end{block}
     \end{column}
   \end{columns}
-  \vspace{0.2cm}
-  \footnotesize Documented in \texttt{docs/security/}: threat model (T1--T7,
-  E1--E14), rotation runbook, release checklist.
+  \vspace{0.28cm}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.485\textwidth}
+      \begin{block}{\small\strut 3. Message Broker (EMQX)}
+        \begin{minipage}[t][1.42cm][t]{\linewidth}
+        \begin{itemize}\setlength{\itemsep}{3pt}
+          \item Login required (no anonymous access).
+          \item EMQX store hashed password.
+          \item Define roles (esp32 \& server).
+        \end{itemize}
+        \end{minipage}
+      \end{block}
+    \end{column}
+    \begin{column}{0.485\textwidth}
+      \begin{block}{\small\strut 4. ESP32 Board}
+        \begin{minipage}[t][1.42cm][t]{\linewidth}
+        \begin{itemize}\setlength{\itemsep}{3pt}
+          \item Refuse to connect without valid TLS.
+          \item OTA off by default.
+        \end{itemize}
+        \end{minipage}
+      \end{block}
+    \end{column}
+  \end{columns}
 \end{frame}
 
-\begin{frame}{11. Verification \& Automated Test Results}
+\begin{frame}{Security}
+  \centering
+  \resizebox{\textwidth}{!}{%
+  \begin{tikzpicture}[
+      font=\scriptsize,
+      nodebox/.style={rectangle, rounded corners=2pt, draw=DeepBlue, line width=0.6pt, fill=SoftBlue!60,
+        align=center, inner sep=4pt, minimum height=8.5mm, text width=2.1cm},
+      conn/.style={{Stealth[length=2mm]}-{Stealth[length=2mm]}, line width=0.8pt, DeepBlue},
+      hoplab/.style={font=\tiny\bfseries, text=AccentRed, align=center}
+    ]
+    \node[nodebox] (esp)  at (0,0)    {ESP32 Board};
+    \node[nodebox] (emqx) at (4.6,0)  {EMQX Broker};
+    \node[nodebox] (srv)  at (9.2,0)  {Python Server};
+    \node[nodebox] (app)  at (13.8,0) {App \& Web};
+
+    \draw[conn] (esp.east) -- (emqx.west);
+    \node[hoplab] at (2.3,0.34) {MQTTS :8883};
+    \node[font=\tiny, text=DeepBlue] at (2.3,-0.32) {TLS + Role Auth};
+
+    \draw[conn] (emqx.east) -- (srv.west);
+    \node[hoplab] at (6.9,0.34) {MQTTS :8883};
+    \node[font=\tiny, text=DeepBlue] at (6.9,-0.32) {TLS + Role Auth};
+
+    \draw[conn] (srv.east) -- (app.west);
+    \node[hoplab] at (11.5,0.34) {HTTPS :8443};
+    \node[font=\tiny, text=DeepBlue] at (11.5,-0.32) {Bearer Token};
+  \end{tikzpicture}%
+  }
+
+  \vspace{0.6cm}
+  \footnotesize
+  \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}l l >{\raggedright\arraybackslash}X@{}}
+    \toprule
+    \textbf{Connection} & \textbf{Protocol} & \textbf{Protection} \\
+    \midrule
+    ESP32 $\leftrightarrow$ EMQX & MQTTS (8883) & TLS with CA verification + role credentials \\
+    Server $\leftrightarrow$ EMQX & MQTTS (8883) & TLS with CA verification + role credentials \\
+    App/Web $\leftrightarrow$ Server & HTTPS (8443) & TLSv1.2+ encryption + Bearer token (REST \& SSE) \\
+    Server $\to$ Webhook & HTTP / HTTPS & Outbound SSRF filtering + redirect guard \\
+    \bottomrule
+  \end{tabularx}
+\end{frame}
+
+\begin{frame}{Verification}
   \small
   Fresh runs on this workspace --- all green:
   \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}Xl r@{}}
@@ -482,7 +544,7 @@
   \textbf{CodeQL} static analysis.}
 \end{frame}
 
-\begin{frame}{12. Hardware Testing Results}
+\begin{frame}{Verification}
   \begingroup
   \fontsize{7.2}{8.4}\selectfont
   \renewcommand{\arraystretch}{0.96}
@@ -510,7 +572,7 @@
   \endgroup
 \end{frame}
 
-\begin{frame}{13. Team Contributions}
+\begin{frame}{Team Contributions}
   \footnotesize
   \setlength{\parskip}{0.2em}
   \begin{tabularx}{\textwidth}{@{}l >{\raggedright\arraybackslash}p{3.9cm} l >{\raggedright\arraybackslash}X@{}}
