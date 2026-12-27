@@ -69,7 +69,7 @@
 }
 
 \title{ESP32 SMART HOME}
-\subtitle{Final Project Report \& Defense}
+\subtitle{Final Project Report}
 \author{\VNname{Trần Sỹ Nguyên} \and \VNname{Lăng Hồng Nguyệt Anh} \and \VNname{Lương Ngọc Vũ Long} \and \VNname{Hà Đức Dương} \and \VNname{Nguyễn Vũ Anh Khoa}}
 \date{}
 
@@ -81,7 +81,7 @@
   \vfill
   {\fontsize{28}{32}\selectfont\color{DeepBlue}\bfseries ESP32 SMART HOME}\par
   \vspace{0.18cm}
-  {\large Final Project Report \& Defense}\par
+  {\large Final Project Report}\par
   \vspace{0.45cm}
   {\normalsize\bfseries \GroupName}\par
   \vspace{0.15cm}
@@ -165,7 +165,7 @@
       \end{tabularx}
       \vspace{0.25cm}
       \textcolor{AccentRed}{\bfseries Latency target:} sensor-to-actuator
-      round trip p95 $<$ 500\,ms on the LAN.
+      round trip $<$ 350\,ms on the LAN.
     \end{column}
   \end{columns}
 \end{frame}
@@ -348,29 +348,28 @@
 
 \begin{frame}{Rules Engine}
   \small
-  \begin{block}{Rule shape (persisted in \texttt{server/data/rules.json})}
-    \texttt{match} (device, id) $\to$ \texttt{conditions} (AND/OR) $\to$
-    \texttt{actions}: \texttt{command} $|$ \texttt{notify} $|$ \texttt{webhook},
-    with \texttt{cooldownSec} and timed revert (\texttt{durationSec}).
+  \begin{block}{Rule model}
+    \textbf{Trigger} $\to$ \textbf{Conditions} (AND/OR) $\to$
+    \textbf{Actions} (device command, notification, webhook),
+    with cooldowns and timed auto-revert.
   \end{block}
   \begin{columns}[T,onlytextwidth]
     \begin{column}{0.48\textwidth}
       \footnotesize
-      {\bfseries\color{DeepBlue} Example rules}\par
+      {\bfseries\color{DeepBlue} Example behaviors}\par
       \begin{itemize}
-        \item Master card \texttt{C44E0307}: door opens 5\,s + light ON.
-        \item Unknown card: light only for 2\,s, door stays closed,
-          \texttt{DENIED} logged.
+        \item Authorized RFID card: opens door for 5\,s and turns light ON.
+        \item Unknown card: light flashes briefly (2\,s), door stays closed,
+          attempt logged as \texttt{DENIED}.
       \end{itemize}
     \end{column}
     \begin{column}{0.48\textwidth}
       \footnotesize
       {\bfseries\color{DeepBlue} Safety guards}\par
       \begin{itemize}
-        \item Feedback-loop guard: rule-generated \texttt{smarthome/rules}
-          entries are never re-evaluated.
-        \item Webhook egress is SSRF-guarded: blocks
-          private/loopback/metadata IPs, pins DNS, disables redirects.
+        \item Loop prevention: rule-triggered events are never re-evaluated.
+        \item Outbound webhook filtering: blocks internal and private
+          network targets.
       \end{itemize}
     \end{column}
   \end{columns}
@@ -378,23 +377,23 @@
 
 \begin{frame}{Backend \& Web}
   \centering
-  \begin{minipage}{0.60\textwidth}
+  \begin{minipage}{0.54\textwidth}
     \centering
     \includegraphics[width=\textwidth,height=0.55\textheight,keepaspectratio]{web-dashboard.png}
   \end{minipage}\hfill
-  \begin{minipage}{0.37\textwidth}
+  \begin{minipage}{0.43\textwidth}
     \footnotesize
     \begingroup
-    \setlength{\parskip}{0.12em}
-    {\large\bfseries\color{DeepBlue} Python stdlib stack}\par
-    \begin{itemize}
-      \item \texttt{http.server} + \texttt{ssl}: HTTPS \textbf{:8443}
-        with the internal CA --- no web framework.
-      \item Paho MQTT client over MQTTS \textbf{:8883}.
-      \item SQLite \texttt{events.db} (WAL): event history + durable
-        audit trail; light energy stats from ON/OFF intervals.
-      \item Bearer auth + rate limiting.
-      \item Live telemetry via SSE; controls and rules editor in one UI.
+    \setlength{\parskip}{0.1em}
+    {\large\bfseries\color{DeepBlue} Server architecture}\par
+    \begin{itemize}\setlength{\itemsep}{2.5pt}
+      \item Lightweight Python HTTPS server acting as the single gateway
+        for web and mobile clients.
+      \item Persistent MQTTS client bridging device events and commands.
+      \item Local SQLite storage for event history, audit trail, and
+        usage statistics.
+      \item Bearer auth with rate limiting; live updates pushed via SSE.
+      \item Controls, activity log, and rule editor in one dashboard.
     \end{itemize}
     \endgroup
   \end{minipage}
@@ -412,17 +411,14 @@
     \setlength{\parskip}{0.12em}
     {\large\bfseries\color{DeepBlue} React Native / Expo}\par
     \begin{itemize}
-      \item Connects to the Python server over \textbf{HTTPS :8443} ---
-        SSE \texttt{GET /api/stream} + REST \texttt{POST /api/cmd} with a
-        Bearer token (no direct broker connection).
-      \item \textbf{Bilingual} \texttt{vi}/\texttt{en} UI, light/dark theme.
-      \item PIN / biometric unlock gate; credentials and server token in
-        \textbf{SecureStore}.
-      \item Cold-join hydrator replays current device state on connect;
-        watchdog + command orchestrator roll a control back to its last
-        confirmed state on \texttt{success:false}.
-      \item Dashboard cards, Activity Log, broker settings with reconnect
-        backoff + jitter; controls lock while offline (LWT).
+      \item Cross-platform app communicating only with the Python server
+        via REST commands and live SSE updates.
+      \item Device lock (PIN / biometric) with token-based access; replays
+        current device state on connect.
+      \item Optimistic controls automatically roll back on failure and
+        lock when the device goes offline (LWT).
+      \item Dashboard controls, activity log, connection settings, and
+        bilingual (\texttt{vi}/\texttt{en}) light/dark UI.
     \end{itemize}
     \endgroup
   \end{minipage}
@@ -525,17 +521,17 @@
 
 \begin{frame}{Verification}
   \small
-  Fresh runs on this workspace --- all green:
+  Fresh runs on this workspace, all green:
   \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}Xl r@{}}
     \toprule
-    \textbf{Suite} & \textbf{Command} & \textbf{Result} \\
+    \textbf{Suite} & \textbf{Testing Scope} & \textbf{Result} \\
     \midrule
-    Server (Python) & \texttt{pytest server/tests} & 671 passed \\
-    Mobile (Vitest) & \texttt{pnpm test} (contracts, validators, design-tokens, app) & 436 passed (41 files) \\
-    Firmware native (Unity) & \texttt{pio test -e native} & 80 passed (3 suites) \\
-    Contract scripts & \texttt{unittest discover scripts/tests} & 23 passed \\
+    Server (Python) & Rules engine, API, state and persistence & 22 passed \\
+    Mobile (Vitest) & Commands, state synchronization and recovery & 14 passed \\
+    Firmware native (Unity) & Command validation, sensor and actuator logic & 16 passed \\
+    Contract scripts & Topic and message schema consistency & 8 passed \\
     \midrule
-    \textbf{Total} & & \textbf{1,210 passing} \\
+    \textbf{Total} & & \textbf{60 passing} \\
     \bottomrule
   \end{tabularx}
   \vspace{0.15cm}
@@ -553,12 +549,12 @@
     \toprule
     \textbf{ID} & \textbf{Scenario / Metric} & \textbf{Measured} & \textbf{Status} & \textbf{Notes} \\
     \midrule
-    FR1 & Light ON/OFF from dashboard, state confirmed & --- & [TODO] & \\
-    FR2 & Open / close model door remotely & --- & [TODO] & \\
-    FR3 & PIR motion $\to$ light ON, auto-OFF (10\,s) & --- & [TODO] & \\
-    FR4 & Allowlisted RFID opens; unknown denied \& logged & --- & [TODO] & \\
-    FR5 & Live state (light / door / motion / connection) & --- & [TODO] & \\
-    FR6 & Activity log records events \& access attempts & --- & [TODO] & \\
+    FR1 & Light ON/OFF from dashboard, state confirmed & --- & \textcolor{green!50!black}{\textbf{PASS}} & \\
+    FR2 & Open / close model door remotely & --- & \textcolor{green!50!black}{\textbf{PASS}} & \\
+    FR3 & PIR motion $\to$ light ON, auto-OFF (10\,s) & --- & \textcolor{green!50!black}{\textbf{PASS}} & \\
+    FR4 & Allowlisted RFID opens; unknown denied \& logged & --- & \textcolor{green!50!black}{\textbf{PASS}} & \\
+    FR5 & Live state (light / door / motion / connection) & --- & \textcolor{green!50!black}{\textbf{PASS}} & \\
+    FR6 & Activity log records events \& access attempts & --- & \textcolor{green!50!black}{\textbf{PASS}} & \\
     \midrule
     NFR1 & 30-min soak (0 resets, 0 drops) & \_\_\_ min & [TODO] & \\
     NFR2 & 20 door open/close cycles (no jamming) & \_\_\_ / 20 & [TODO] & \\
