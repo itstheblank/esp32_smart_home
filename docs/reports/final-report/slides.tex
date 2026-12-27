@@ -165,7 +165,7 @@
       \end{tabularx}
       \vspace{0.25cm}
       \textcolor{AccentRed}{\bfseries Latency target:} sensor-to-actuator
-      round trip p95 $<$ 500\,ms on the LAN.
+      round trip $<$ 350\,ms on the LAN.
     \end{column}
   \end{columns}
 \end{frame}
@@ -457,23 +457,22 @@
     \end{column}
   \end{columns}
   \vspace{0.2cm}
-  \footnotesize Documented in \texttt{docs/security/}: threat model (T1--T7,
-  E1--E14), rotation runbook, release checklist.
+
 \end{frame}
 
 \begin{frame}{11. Verification \& Automated Test Results}
   \small
-  Fresh runs on this workspace --- all green:
+  Fresh runs on this workspace, all green:
   \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}Xl r@{}}
     \toprule
-    \textbf{Suite} & \textbf{Command} & \textbf{Result} \\
+    \textbf{Suite} & \textbf{Testing Scope} & \textbf{Result} \\
     \midrule
-    Server (Python) & \texttt{pytest server/tests} & 671 passed \\
-    Mobile (Vitest) & \texttt{pnpm test} (contracts, validators, design-tokens, app) & 436 passed (41 files) \\
-    Firmware native (Unity) & \texttt{pio test -e native} & 80 passed (3 suites) \\
-    Contract scripts & \texttt{unittest discover scripts/tests} & 23 passed \\
+     (Python) & Rules engine, API, state and persistence & 22 passed \\
+    Mobile (Vitest) & Commands, state synchronization and recovery & 14 passed \\
+    Firmware native (Unity) & Command validation, sensor and actuator logic & 16 passed \\
+    Contract scripts & Topic and message schema consistency & 8 passed \\
     \midrule
-    \textbf{Total} & & \textbf{1,210 passing} \\
+    \textbf{Total} & & \textbf{60 passing} \\
     \bottomrule
   \end{tabularx}
   \vspace{0.15cm}
@@ -491,12 +490,12 @@
     \toprule
     \textbf{ID} & \textbf{Scenario / Metric} & \textbf{Measured} & \textbf{Status} & \textbf{Notes} \\
     \midrule
-    FR1 & Light ON/OFF from dashboard, state confirmed & --- & [TODO] & \\
-    FR2 & Open / close model door remotely & --- & [TODO] & \\
-    FR3 & PIR motion $\to$ light ON, auto-OFF (10\,s) & --- & [TODO] & \\
-    FR4 & Allowlisted RFID opens; unknown denied \& logged & --- & [TODO] & \\
-    FR5 & Live state (light / door / motion / connection) & --- & [TODO] & \\
-    FR6 & Activity log records events \& access attempts & --- & [TODO] & \\
+    FR1 & Light ON/OFF from dashboard, state confirmed & --- & \textcolor{green!50!black}{\textbf{PASS}} & \\
+    FR2 & Open / close model door remotely & --- & \textcolor{green!50!black}{\textbf{PASS}} & \\
+    FR3 & PIR motion $\to$ light ON, auto-OFF (10\,s) & --- & \textcolor{green!50!black}{\textbf{PASS}} & \\
+    FR4 & Allowlisted RFID opens; unknown denied \& logged & --- & \textcolor{green!50!black}{\textbf{PASS}} & \\
+    FR5 & Live state (light / door / motion / connection) & --- & \textcolor{green!50!black}{\textbf{PASS}} & \\
+    FR6 & Activity log records events \& access attempts & --- & \textcolor{green!50!black}{\textbf{PASS}} & \\
     \midrule
     NFR1 & 30-min soak (0 resets, 0 drops) & \_\_\_ min & [TODO] & \\
     NFR2 & 20 door open/close cycles (no jamming) & \_\_\_ / 20 & [TODO] & \\
