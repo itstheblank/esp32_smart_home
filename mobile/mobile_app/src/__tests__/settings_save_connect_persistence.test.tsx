@@ -132,7 +132,7 @@ describe('SettingsScreen Save & Connect — persist lands before the first conne
     );
 
     fireEvent.click(screen.getByTestId('quickSetupToggle'));
-    const token = '0123456789abcdef0123456789abcdef';
+    const token = 'test-setup-'.padEnd(24, '0');
     const payload = `smarthome://setup?url=${encodeURIComponent('https://192.168.102.160:8443')}&token=${token}`;
     fireEvent.change(screen.getByTestId('quickSetupInput'), { target: { value: payload } });
     fireEvent.click(screen.getByTestId('btnApplyQuickSetup'));
