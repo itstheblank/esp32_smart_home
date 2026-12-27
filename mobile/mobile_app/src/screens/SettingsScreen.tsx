@@ -214,10 +214,11 @@ export const SettingsScreen: React.FC = () => {
     triggerFeedback('ui_selection');
     const parsed = parseQuickSetupPayload(quickSetupInput);
     if (!parsed.valid) {
+      const reason = 'reason' in parsed ? parsed.reason : 'format';
       setFormError(
-        parsed.reason === 'invalid_token'
+        reason === 'invalid_token'
           ? t('cfgInvalidTokenError')
-          : parsed.reason === 'invalid_url'
+          : reason === 'invalid_url'
             ? t('cfgInvalidHostError')
             : t('cfgQuickSetupInvalid')
       );
