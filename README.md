@@ -66,7 +66,7 @@ docker compose up -d --force-recreate              # khởi động EMQX (MQTTS 
 docker compose ps                                  # xác nhận cả 2 container đều healthy
 ```
 
-- **Web Dashboard:** `https://<WIFI_IP>:8443` (cài `certs/ca.crt` vào Trust Store 1 lần; đăng nhập bằng `SERVER_AUTH_TOKEN`).
+- **Web Dashboard:** `https://localhost:8443` hoặc `https://<WIFI_IP>:8443` (cài `certs/ca.crt` vào Trust Store 1 lần; đăng nhập bằng `SERVER_AUTH_TOKEN`).
 - **Rules Engine:** `https://<WIFI_IP>:8443/rules` (lưu tại `server/data/rules.json`).
 - **EMQX Broker:** MQTTS `:8883` (chỉ role `esp32` và `server`), EMQX Dashboard `http://localhost:18083` (chỉ loopback).
 

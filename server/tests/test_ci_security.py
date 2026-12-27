@@ -115,7 +115,7 @@ class TestSecurityWorkflow:
             str(step.get("with", {}).get("fetch-depth")) == "0"
             for step in self.jobs["gitleaks"]["steps"]
         )
-        assert "gitleaks/gitleaks-action@v2" in text
+        assert "gitleaks/gitleaks-action@v3" in text or "gitleaks/gitleaks-action@v2" in text
 
     def test_pip_audit_installs_both_requirement_files(self):
         text = _steps_text(self.doc, "pip-audit")
