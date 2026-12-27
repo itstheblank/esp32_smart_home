@@ -154,17 +154,13 @@ export const SettingsScreen: React.FC = () => {
         }
         setRfidStatus('error');
       });
-  }, [
-    isConnected,
-    serverApiConfig.scheme,
-    serverApiConfig.serverPort,
-    serverApiConfig.serverHost,
-    serverApiConfig.authTokenRef,
-  ]);
+  }, [isConnected]);
 
+  const rfidConfigKey = `${serverApiConfig.scheme}|${serverApiConfig.serverPort}|${serverApiConfig.serverHost ?? ''}|${serverApiConfig.authTokenRef ?? ''}`;
   useEffect(() => {
+    void rfidConfigKey;
     refreshRfidCards();
-  }, [refreshRfidCards]);
+  }, [refreshRfidCards, rfidConfigKey]);
 
   const handleToggleNotif = (key: NotificationBooleanKey) => {
     triggerFeedback('ui_selection');

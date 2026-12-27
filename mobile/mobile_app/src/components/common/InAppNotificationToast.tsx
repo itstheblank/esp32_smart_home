@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from "react";
+import React, { useCallback, useEffect, useRef } from "react";
 import {
   View,
   Text,
@@ -101,18 +101,41 @@ export const InAppNotificationToast: React.FC<InAppNotificationToastProps> = ({
     ? "#60A5FA"
     : "#2563EB";
 
+  const dismiss = useCallback(() => {
+    if (dismissTimerRef.current) {
+      clearTimeout(dismissTimerRef.current);
+      dismissTimerRef.current = null;
+    }
+    Animated.timing(slideAnim, {
+      toValue: -120,
+      duration: 250,
+      useNativeDriver: USE_NATIVE_DRIVER,
+    }).start((result) => {
+      // Only pop queue if slide-out actually finished (never pop a newly preempting toast)
+      if (!result || result.finished) {
+        onDismiss();
+      }
+    });
+  }, [onDismiss, slideAnim]);
+
+  const toastKeyId = resolvedData?.id;
+  const toastTitle = resolvedData?.title;
+  const toastMessage = resolvedData?.message;
+  const toastDurationMs = resolvedData?.durationMs;
+  const hasToast = resolvedData !== null;
+
   useEffect(() => {
     if (dismissTimerRef.current) {
       clearTimeout(dismissTimerRef.current);
       dismissTimerRef.current = null;
     }
 
-    if (!resolvedData) {
+    if (!hasToast) {
       slideAnim.setValue(-120);
       return;
     }
 
-    const duration = resolvedData.durationMs ?? 4500;
+    const duration = toastDurationMs ?? 4500;
 
     // Slide down animation
     Animated.spring(slideAnim, {
@@ -142,24 +165,7 @@ export const InAppNotificationToast: React.FC<InAppNotificationToastProps> = ({
         dismissTimerRef.current = null;
       }
     };
-  }, [resolvedData?.id, resolvedData?.title, resolvedData?.message]);
-
-  const dismiss = () => {
-    if (dismissTimerRef.current) {
-      clearTimeout(dismissTimerRef.current);
-      dismissTimerRef.current = null;
-    }
-    Animated.timing(slideAnim, {
-      toValue: -120,
-      duration: 250,
-      useNativeDriver: USE_NATIVE_DRIVER,
-    }).start((result) => {
-      // Only pop queue if slide-out actually finished (never pop a newly preempting toast)
-      if (!result || result.finished) {
-        onDismiss();
-      }
-    });
-  };
+  }, [hasToast, toastKeyId, toastTitle, toastMessage, toastDurationMs, dismiss, progressAnim, slideAnim]);
 
   if (!resolvedData) return null;
 

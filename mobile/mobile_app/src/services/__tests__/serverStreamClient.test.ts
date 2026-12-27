@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { ServerStreamClient, type XhrLike } from '../serverStreamClient';
 
 /**
@@ -122,7 +122,7 @@ interface ClientHarness {
   timers: TimerHarness;
   entries: unknown[];
   heartbeats: number;
-  statuses: Array<{ status: string; attempt?: number; nextRetryAtMs?: number | null }>;
+  statuses: { status: string; attempt?: number; nextRetryAtMs?: number | null }[];
   authRequiredCount: number;
   rateLimitedWith: number[];
 }

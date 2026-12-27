@@ -47,7 +47,7 @@ interface SegmentedOption<T extends string | number> {
 interface SegmentedPillGroupProps<T extends string | number> {
   title: string;
   subtitle?: string;
-  options: ReadonlyArray<SegmentedOption<T>>;
+  options: readonly SegmentedOption<T>[];
   selected: T;
   onSelect: (key: T) => void;
   dimmed?: boolean;
