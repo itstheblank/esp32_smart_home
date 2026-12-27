@@ -181,7 +181,7 @@ describe('SettingsScreen API token save feedback (Phase F review — Low #4)', (
     );
 
     render(<SettingsScreen />);
-    const validToken = 'tok-valid-1234567890abcdef';
+    const validToken = 'test-valid-'.padEnd(24, '0');
     await fillTokenAndPressSave(validToken);
 
     expect(mocks.saveApiToken).toHaveBeenCalledWith(validToken);
@@ -207,7 +207,7 @@ describe('SettingsScreen API token save feedback (Phase F review — Low #4)', (
     mocks.saveApiToken.mockRejectedValueOnce(new Error('securestore write failed'));
 
     render(<SettingsScreen />);
-    const validToken = 'tok-broken-1234567890abcdef';
+    const validToken = 'test-broken-'.padEnd(24, '0');
     await fillTokenAndPressSave(validToken);
 
     await waitFor(() => expect(mocks.showToast).toHaveBeenCalledTimes(1));

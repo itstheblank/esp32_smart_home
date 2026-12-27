@@ -579,7 +579,7 @@ describe('ServerApiClient — command dispatch (WSS → SSE migration, POST /api
 describe('parseQuickSetupPayload (1-paste demo setup)', () => {
   it('parses smarthome://setup HTTPS URL + valid token cleanly', async () => {
     const { parseQuickSetupPayload } = await import('../serverApiClient');
-    const token = 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6';
+    const token = 'test-setup-'.padEnd(24, '0');
     const raw = `smarthome://setup?url=${encodeURIComponent('https://192.168.102.160:8443')}&token=${encodeURIComponent(token)}`;
     expect(parseQuickSetupPayload(raw)).toEqual({
       valid: true,
