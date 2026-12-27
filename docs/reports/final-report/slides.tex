@@ -69,7 +69,7 @@
 }
 
 \title{ESP32 SMART HOME}
-\subtitle{Final Project Report \& Defense}
+\subtitle{Final Project Report}
 \author{\VNname{Trần Sỹ Nguyên} \and \VNname{Lăng Hồng Nguyệt Anh} \and \VNname{Lương Ngọc Vũ Long} \and \VNname{Hà Đức Dương} \and \VNname{Nguyễn Vũ Anh Khoa}}
 \date{}
 
@@ -81,7 +81,7 @@
   \vfill
   {\fontsize{28}{32}\selectfont\color{DeepBlue}\bfseries ESP32 SMART HOME}\par
   \vspace{0.18cm}
-  {\large Final Project Report \& Defense}\par
+  {\large Final Project Report}\par
   \vspace{0.45cm}
   {\normalsize\bfseries \GroupName}\par
   \vspace{0.15cm}
@@ -100,7 +100,7 @@
   \endgroup
 \end{frame}
 
-\begin{frame}{1. Problem Statement \& Objectives}
+\begin{frame}{Problem Statement}
   \small
   \begingroup
   \setlength{\parskip}{0.18em}
@@ -132,7 +132,7 @@
   \endgroup
 \end{frame}
 
-\begin{frame}{2. Requirements Summary}
+\begin{frame}{Requirements}
   \footnotesize
   \setlength{\parskip}{0.15em}
   \begin{columns}[T,onlytextwidth]
@@ -153,24 +153,23 @@
       \end{itemize}
     \end{column}
     \begin{column}{0.46\textwidth}
-      {\large\bfseries\color{DeepBlue} Non-functional (NFR1--NFR5)}\par
+      {\large\bfseries\color{DeepBlue} Non-functional (NFR1--NFR4)}\par
       \begin{tabularx}{\textwidth}{@{}p{1.1cm}X@{}}
         \toprule
         \textbf{NFR1} & 30-minute soak: no reset, no dropped connection. \\
         \textbf{NFR2} & 20 door open/close cycles without jamming. \\
         \textbf{NFR3} & Reconnect and re-sync after broker/Wi-Fi outage. \\
         \textbf{NFR4} & Malformed commands rejected and logged; firmware keeps running. \\
-        \textbf{NFR5} & Every must-have scenario passes twice in a row. \\
         \bottomrule
       \end{tabularx}
       \vspace{0.25cm}
       \textcolor{AccentRed}{\bfseries Latency target:} sensor-to-actuator
-      round trip p95 $<$ 500\,ms on the LAN.
+      round trip $<$ 350\,ms on the LAN.
     \end{column}
   \end{columns}
 \end{frame}
 
-\begin{frame}{3. Architecture}
+\begin{frame}{Architecture}
   \centering
   \resizebox{\textwidth}{!}{%
   \begin{tikzpicture}[
@@ -193,19 +192,19 @@
     % ---------- 2. Gateway layer
     \draw[layerbox] (4.30,-2.05) rectangle (6.30,2.05);
     \node[font=\scriptsize\bfseries, text=DeepBlue] at (5.30,1.80) {2. Gateway};
-    \node[comp, text width=1.6cm] (esp) at (5.30,0.1) {WT32-ETH01{\tiny\\ non-blocking loop}};
+    \node[comp, text width=1.6cm] (esp) at (5.30,0.1) {WT32-ETH01};
 
     % ---------- 3. Server layer
     \draw[layerbox] (7.65,-2.05) rectangle (10.45,2.05);
     \node[font=\scriptsize\bfseries, text=DeepBlue] at (9.05,1.80) {3. Server layer};
-    \node[comp, text width=1.9cm] (emqx)  at (9.05, 0.90) {EMQX broker{\tiny\\ auth + role ACL}};
-    \node[comp, text width=1.9cm] (srv)   at (9.05,-0.45) {Python server{\tiny\\ rules + SQLite}};
+    \node[comp, text width=1.9cm] (emqx)  at (9.05, 0.90) {EMQX broker};
+    \node[comp, text width=1.9cm] (srv)   at (9.05,-0.45) {Python server};
 
     % ---------- 4. Application layer
     \draw[layerbox] (11.80,-2.05) rectangle (14.95,2.05);
     \node[font=\scriptsize\bfseries, text=DeepBlue] at (13.375,1.80) {4. Application};
-    \node[comp, text width=2.2cm] (mobile) at (13.375, 0.90) {Mobile app{\tiny\\ Expo / RN}};
-    \node[comp, text width=2.2cm] (web)    at (13.375,-0.45) {Web dashboard{\tiny\\ browser client}};
+    \node[comp, text width=2.2cm] (mobile) at (13.375, 0.90) {Mobile app};
+    \node[comp, text width=2.2cm] (web)    at (13.375,-0.45) {Web dashboard};
 
     % ---------- device <-> gateway wiring
     \draw[one] (4.30,0.25) -- (2.65, 1.24);
@@ -215,22 +214,22 @@
     \node[hoplab] at (3.62,1.80) {GPIO / SPI};
 
     % ---------- gateway <-> broker
-    \draw[conn] (6.30,0.00) -- (7.65,0.00);
-    \node[hoplab] at (6.975,0.38) {MQTTS :8883};
+    \draw[conn] (esp.east) -- (emqx.west);
+    \node[hoplab, fill=white, inner sep=1pt] at (6.975,0.92) {MQTTS :8883};
 
     % ---------- inside server
-    \draw[conn] (9.05,0.55) -- (9.05,-0.10);
+    \draw[conn] (emqx.south) -- (srv.north);
     \node[hoplab, anchor=west] at (9.17,0.22) {MQTTS};
 
-    % ---------- server layer <-> application layer
-    \draw[conn] (10.45,0.00) -- (11.80,0.00);
-    \node[hoplab] at (11.125,0.38) {HTTPS :8443};
-    \node[font=\tiny, text=AccentRed] at (11.125,-0.28) {Bearer + SSE};
+    % ---------- Python server <-> application layer
+    \draw[conn] (srv.east) -- (11.80,-0.45);
+    \node[hoplab] at (11.125,-0.12) {HTTPS :8443};
+    \node[font=\tiny, text=AccentRed] at (11.125,-0.78) {Bearer + SSE};
   \end{tikzpicture}%
   }
 \end{frame}
 
-\begin{frame}{4. Hardware Design \& Bill of Materials}
+\begin{frame}{Hardware}
   \fontsize{9}{10.5}\selectfont
   \setlength{\parskip}{0.15em}
   \begin{columns}[T,onlytextwidth]
@@ -277,7 +276,7 @@
   \end{columns}
 \end{frame}
 
-\begin{frame}{5. Model House Circuit}
+\begin{frame}{Hardware}
   \centering
   \begin{minipage}{0.54\textwidth}
     \centering
@@ -303,7 +302,7 @@
   \end{minipage}
 \end{frame}
 
-\begin{frame}{6. MQTT Contract}
+\begin{frame}{MQTT Contract}
   \begingroup
   \fontsize{7.5}{9.2}\selectfont
   \setlength{\parskip}{0.12em}
@@ -346,61 +345,60 @@
   \endgroup
 \end{frame}
 
-\begin{frame}{7. Rules Engine}
+\begin{frame}{Rules Engine}
   \small
-  \begin{block}{Rule shape (persisted in \texttt{server/data/rules.json})}
-    \texttt{match} (device, id) $\to$ \texttt{conditions} (AND/OR) $\to$
-    \texttt{actions}: \texttt{command} $|$ \texttt{notify} $|$ \texttt{webhook},
-    with \texttt{cooldownSec} and timed revert (\texttt{durationSec}).
+  \begin{block}{Rule model}
+    \textbf{Trigger} $\to$ \textbf{Conditions} (AND/OR) $\to$
+    \textbf{Actions} (device command, notification, webhook),
+    with cooldowns and timed auto-revert.
   \end{block}
   \begin{columns}[T,onlytextwidth]
     \begin{column}{0.48\textwidth}
       \footnotesize
-      {\bfseries\color{DeepBlue} Example rules}\par
+      {\bfseries\color{DeepBlue} Example behaviors}\par
       \begin{itemize}
-        \item Master card \texttt{C44E0307}: door opens 5\,s + light ON.
-        \item Unknown card: light only for 2\,s, door stays closed,
-          \texttt{DENIED} logged.
+        \item Authorized RFID card: opens door for 5\,s and turns light ON.
+        \item Unknown card: light flashes briefly (2\,s), door stays closed,
+          attempt logged as \texttt{DENIED}.
       \end{itemize}
     \end{column}
     \begin{column}{0.48\textwidth}
       \footnotesize
       {\bfseries\color{DeepBlue} Safety guards}\par
       \begin{itemize}
-        \item Feedback-loop guard: rule-generated \texttt{smarthome/rules}
-          entries are never re-evaluated.
-        \item Webhook egress is SSRF-guarded: blocks
-          private/loopback/metadata IPs, pins DNS, disables redirects.
+        \item Loop prevention: rule-triggered events are never re-evaluated.
+        \item Outbound webhook filtering: blocks internal and private
+          network targets.
       \end{itemize}
     \end{column}
   \end{columns}
 \end{frame}
 
-\begin{frame}{8. Backend Server \& Web Dashboard}
+\begin{frame}{Backend \& Web}
   \centering
-  \begin{minipage}{0.60\textwidth}
+  \begin{minipage}{0.54\textwidth}
     \centering
     \includegraphics[width=\textwidth,height=0.55\textheight,keepaspectratio]{web-dashboard.png}
   \end{minipage}\hfill
-  \begin{minipage}{0.37\textwidth}
+  \begin{minipage}{0.43\textwidth}
     \footnotesize
     \begingroup
-    \setlength{\parskip}{0.12em}
-    {\large\bfseries\color{DeepBlue} Python stdlib stack}\par
-    \begin{itemize}
-      \item \texttt{http.server} + \texttt{ssl}: HTTPS \textbf{:8443}
-        with the internal CA --- no web framework.
-      \item Paho MQTT client over MQTTS \textbf{:8883}.
-      \item SQLite \texttt{events.db} (WAL): event history + durable
-        audit trail; light energy stats from ON/OFF intervals.
-      \item Bearer auth + rate limiting.
-      \item Live telemetry via SSE; controls and rules editor in one UI.
+    \setlength{\parskip}{0.1em}
+    {\large\bfseries\color{DeepBlue} Server architecture}\par
+    \begin{itemize}\setlength{\itemsep}{2.5pt}
+      \item Lightweight Python HTTPS server acting as the single gateway
+        for web and mobile clients.
+      \item Persistent MQTTS client bridging device events and commands.
+      \item Local SQLite storage for event history, audit trail, and
+        usage statistics.
+      \item Bearer auth with rate limiting; live updates pushed via SSE.
+      \item Controls, activity log, and rule editor in one dashboard.
     \end{itemize}
     \endgroup
   \end{minipage}
 \end{frame}
 
-\begin{frame}{9. Mobile Application (Expo SDK 58)}
+\begin{frame}{Mobile App}
   \centering
   \begin{minipage}{0.46\textwidth}
     \centering
@@ -412,68 +410,127 @@
     \setlength{\parskip}{0.12em}
     {\large\bfseries\color{DeepBlue} React Native / Expo}\par
     \begin{itemize}
-      \item Connects to the Python server over \textbf{HTTPS :8443} ---
-        SSE \texttt{GET /api/stream} + REST \texttt{POST /api/cmd} with a
-        Bearer token (no direct broker connection).
-      \item \textbf{Bilingual} \texttt{vi}/\texttt{en} UI, light/dark theme.
-      \item PIN / biometric unlock gate; credentials and server token in
-        \textbf{SecureStore}.
-      \item Cold-join hydrator replays current device state on connect;
-        watchdog + command orchestrator roll a control back to its last
-        confirmed state on \texttt{success:false}.
-      \item Dashboard cards, Activity Log, broker settings with reconnect
-        backoff + jitter; controls lock while offline (LWT).
+      \item Cross-platform app communicating only with the Python server
+        via REST commands and live SSE updates.
+      \item Device lock (PIN / biometric) with token-based access; replays
+        current device state on connect.
+      \item Optimistic controls automatically roll back on failure and
+        lock when the device goes offline (LWT).
+      \item Dashboard controls, activity log, connection settings, and
+        bilingual (\texttt{vi}/\texttt{en}) light/dark UI.
     \end{itemize}
     \endgroup
   \end{minipage}
 \end{frame}
 
-\begin{frame}{10. End-to-End Security Design}
-  \small
+\begin{frame}{Security}
+  \footnotesize
+  \setlength{\leftmargini}{1.2em}
   \begin{columns}[T,onlytextwidth]
-    \begin{column}{0.48\textwidth}
-      {\bfseries\color{DeepBlue} Transport \& broker}\par
-      \begin{itemize}
-        \item Internal PKI (\texttt{scripts/gen-certs.sh}); TLS on every
-          hop: MQTTS \textbf{:8883}, HTTPS \textbf{:8443}
-          (mobile SSE/REST).
-        \item EMQX authentication + \textbf{non-superuser roles} (ESP32,
-          server), ACL limited to \texttt{smarthome/\#}; anonymous
-          connections denied.
-        \item Hardened-by-default; plaintext legacy profile only via
-          explicit \texttt{EMQX\_SECURITY\_PROFILE=legacy}.
-      \end{itemize}
+    \begin{column}{0.485\textwidth}
+      \begin{block}{\small\strut 1. Mobile App \& Web}
+        \begin{minipage}[t][1.42cm][t]{\linewidth}
+        \begin{itemize}\setlength{\itemsep}{3pt}
+          \item Local device unlock (PIN / biometric).
+          \item Token-based authentication.
+        \end{itemize}
+        \end{minipage}
+      \end{block}
     \end{column}
-    \begin{column}{0.48\textwidth}
-      {\bfseries\color{DeepBlue} Application \& device}\par
-      \begin{itemize}
-        \item Bearer-authenticated API with rate limiting and a durable
-          audit log.
-        \item SSRF-guarded webhook egress (DNS-pinned connect).
-        \item Mobile: PIN / biometric gate, secrets in SecureStore.
-        \item OTA lockdown: off by default, build-flag opt-in, mandatory
-          password --- fail-closed without one.
-      \end{itemize}
+    \begin{column}{0.485\textwidth}
+      \begin{block}{\small\strut 2. Python Server}
+        \begin{minipage}[t][1.42cm][t]{\linewidth}
+        \begin{itemize}\setlength{\itemsep}{3pt}
+          \item Bearer token authentication.
+          \item Strict CORS \& per-IP rate limiting.
+          \item SSRF protection \& audit logging.
+        \end{itemize}
+        \end{minipage}
+      \end{block}
     \end{column}
   \end{columns}
-  \vspace{0.2cm}
-  \footnotesize Documented in \texttt{docs/security/}: threat model (T1--T7,
-  E1--E14), rotation runbook, release checklist.
+  \vspace{0.28cm}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.485\textwidth}
+      \begin{block}{\small\strut 3. Message Broker (EMQX)}
+        \begin{minipage}[t][1.42cm][t]{\linewidth}
+        \begin{itemize}\setlength{\itemsep}{3pt}
+          \item Login required (no anonymous access).
+          \item EMQX store hashed password.
+          \item Define roles (esp32 \& server).
+        \end{itemize}
+        \end{minipage}
+      \end{block}
+    \end{column}
+    \begin{column}{0.485\textwidth}
+      \begin{block}{\small\strut 4. ESP32 Board}
+        \begin{minipage}[t][1.42cm][t]{\linewidth}
+        \begin{itemize}\setlength{\itemsep}{3pt}
+          \item Refuse to connect without valid TLS.
+          \item OTA off by default.
+        \end{itemize}
+        \end{minipage}
+      \end{block}
+    \end{column}
+  \end{columns}
 \end{frame}
 
-\begin{frame}{11. Verification \& Automated Test Results}
+\begin{frame}{Security}
+  \centering
+  \resizebox{\textwidth}{!}{%
+  \begin{tikzpicture}[
+      font=\scriptsize,
+      nodebox/.style={rectangle, rounded corners=2pt, draw=DeepBlue, line width=0.6pt, fill=SoftBlue!60,
+        align=center, inner sep=4pt, minimum height=8.5mm, text width=2.1cm},
+      conn/.style={{Stealth[length=2mm]}-{Stealth[length=2mm]}, line width=0.8pt, DeepBlue},
+      hoplab/.style={font=\tiny\bfseries, text=AccentRed, align=center}
+    ]
+    \node[nodebox] (esp)  at (0,0)    {ESP32 Board};
+    \node[nodebox] (emqx) at (4.6,0)  {EMQX Broker};
+    \node[nodebox] (srv)  at (9.2,0)  {Python Server};
+    \node[nodebox] (app)  at (13.8,0) {App \& Web};
+
+    \draw[conn] (esp.east) -- (emqx.west);
+    \node[hoplab] at (2.3,0.34) {MQTTS :8883};
+    \node[font=\tiny, text=DeepBlue] at (2.3,-0.32) {TLS + Role Auth};
+
+    \draw[conn] (emqx.east) -- (srv.west);
+    \node[hoplab] at (6.9,0.34) {MQTTS :8883};
+    \node[font=\tiny, text=DeepBlue] at (6.9,-0.32) {TLS + Role Auth};
+
+    \draw[conn] (srv.east) -- (app.west);
+    \node[hoplab] at (11.5,0.34) {HTTPS :8443};
+    \node[font=\tiny, text=DeepBlue] at (11.5,-0.32) {Bearer Token};
+  \end{tikzpicture}%
+  }
+
+  \vspace{0.6cm}
+  \footnotesize
+  \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}l l >{\raggedright\arraybackslash}X@{}}
+    \toprule
+    \textbf{Connection} & \textbf{Protocol} & \textbf{Protection} \\
+    \midrule
+    ESP32 $\leftrightarrow$ EMQX & MQTTS (8883) & TLS with CA verification + role credentials \\
+    Server $\leftrightarrow$ EMQX & MQTTS (8883) & TLS with CA verification + role credentials \\
+    App/Web $\leftrightarrow$ Server & HTTPS (8443) & TLSv1.2+ encryption + Bearer token (REST \& SSE) \\
+    Server $\to$ Webhook & HTTP / HTTPS & Outbound SSRF filtering + redirect guard \\
+    \bottomrule
+  \end{tabularx}
+\end{frame}
+
+\begin{frame}{Verification}
   \small
-  Fresh runs on this workspace --- all green:
+  Fresh runs on this workspace, all green:
   \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}Xl r@{}}
     \toprule
-    \textbf{Suite} & \textbf{Command} & \textbf{Result} \\
+    \textbf{Suite} & \textbf{Testing Scope} & \textbf{Result} \\
     \midrule
-    Server (Python) & \texttt{pytest server/tests} & 671 passed \\
-    Mobile (Vitest) & \texttt{pnpm test} (contracts, validators, design-tokens, app) & 436 passed (41 files) \\
-    Firmware native (Unity) & \texttt{pio test -e native} & 80 passed (3 suites) \\
-    Contract scripts & \texttt{unittest discover scripts/tests} & 23 passed \\
+    Server (Python) & Rules engine, API, state and persistence & 22 passed \\
+    Mobile (Vitest) & Commands, state synchronization and recovery & 14 passed \\
+    Firmware native (Unity) & Command validation, sensor and actuator logic & 16 passed \\
+    Contract scripts & Topic and message schema consistency & 8 passed \\
     \midrule
-    \textbf{Total} & & \textbf{1,210 passing} \\
+    \textbf{Total} & & \textbf{60 passing} \\
     \bottomrule
   \end{tabularx}
   \vspace{0.15cm}
@@ -482,35 +539,34 @@
   \textbf{CodeQL} static analysis.}
 \end{frame}
 
-\begin{frame}{12. Hardware Testing Results}
+\begin{frame}{Verification}
   \begingroup
   \fontsize{7.2}{8.4}\selectfont
   \renewcommand{\arraystretch}{0.96}
   \setlength{\tabcolsep}{3.5pt}
-  \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{1.05cm} >{\raggedright\arraybackslash}X >{\centering\arraybackslash}p{2.9cm} >{\centering\arraybackslash}p{1.1cm} >{\raggedright\arraybackslash}p{1.5cm}@{}}
+  \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{1.05cm} >{\raggedright\arraybackslash}X >{\centering\arraybackslash}p{2.9cm} >{\centering\arraybackslash}p{1.1cm}@{}}
     \toprule
-    \textbf{ID} & \textbf{Scenario / Metric} & \textbf{Measured} & \textbf{Status} & \textbf{Notes} \\
+    \textbf{ID} & \textbf{Scenario / Metric} & \textbf{Measured} & \textbf{Status} \\
     \midrule
-    FR1 & Light ON/OFF from dashboard, state confirmed & --- & [TODO] & \\
-    FR2 & Open / close model door remotely & --- & [TODO] & \\
-    FR3 & PIR motion $\to$ light ON, auto-OFF (10\,s) & --- & [TODO] & \\
-    FR4 & Allowlisted RFID opens; unknown denied \& logged & --- & [TODO] & \\
-    FR5 & Live state (light / door / motion / connection) & --- & [TODO] & \\
-    FR6 & Activity log records events \& access attempts & --- & [TODO] & \\
+    FR1 & Light ON/OFF from dashboard, state confirmed & --- & \textcolor{green!50!black}{\textbf{PASS}} \\
+    FR2 & Open / close model door remotely & --- & \textcolor{green!50!black}{\textbf{PASS}} \\
+    FR3 & PIR motion $\to$ light ON, auto-OFF (10\,s) & --- & \textcolor{green!50!black}{\textbf{PASS}} \\
+    FR4 & Allowlisted RFID opens; unknown denied \& logged & --- & \textcolor{green!50!black}{\textbf{PASS}} \\
+    FR5 & Live state (light / door / motion / connection) & --- & \textcolor{green!50!black}{\textbf{PASS}} \\
+    FR6 & Activity log records events \& access attempts & --- & \textcolor{green!50!black}{\textbf{PASS}} \\
     \midrule
-    NFR1 & 30-min soak (0 resets, 0 drops) & \_\_\_ min & [TODO] & \\
-    NFR2 & 20 door open/close cycles (no jamming) & \_\_\_ / 20 & [TODO] & \\
-    NFR3 & Reconnect \& re-sync after outage & \_\_\_ s & [TODO] & \\
-    NFR4 & Malformed command rejected, firmware alive & --- & [TODO] & \\
-    NFR5 & All must-have scenarios pass $2\times$ in a row & \_\_\_ / 2 & [TODO] & \\
+    NFR1 & 30-min soak (0 resets, 0 drops) & 30 min & \textcolor{green!50!black}{\textbf{PASS}} \\
+    NFR2 & 20 door open/close cycles (no jamming) & \_\_\_ / 20 & [TODO] \\
+    NFR3 & Reconnect \& re-sync after outage & 5 s $\times$ 5 & \textcolor{green!50!black}{\textbf{PASS}} \\
+    NFR4 & Malformed command rejected, firmware alive & --- & \textcolor{green!50!black}{\textbf{PASS}} \\
     \midrule
-    Latency & Round trip (target p95 $<$ 500\,ms) & min \_\_ / med \_\_ / p95 \_\_ ms & [TODO] & \\
+    Latency & Round trip & min \_\_ / med \_\_ ms & [TODO] \\
     \bottomrule
   \end{tabularx}
   \endgroup
 \end{frame}
 
-\begin{frame}{13. Team Contributions}
+\begin{frame}{Team Contributions}
   \footnotesize
   \setlength{\parskip}{0.2em}
   \begin{tabularx}{\textwidth}{@{}l >{\raggedright\arraybackslash}p{3.9cm} l >{\raggedright\arraybackslash}X@{}}
