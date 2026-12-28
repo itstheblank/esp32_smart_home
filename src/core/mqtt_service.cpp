@@ -2,6 +2,7 @@
 #include "network.h"
 #include "security_policy.h"
 #include <string.h>
+#include <time.h>
 
 static const unsigned long RECONNECT_INTERVAL_MS = 5000;
 static const int MQTT_KEEP_ALIVE_S = 30;      // Clean session, Keep Alive 30s
@@ -48,6 +49,9 @@ static void connectOnce(PubSubClient &client, const char *clientId, const char *
     Serial.print("failed, rc=");
     Serial.print(client.state());
     Serial.println(" try again in 5 seconds");
+#if SMARTHOME_MQTT_TLS
+    Serial.printf("=> MQTTS diag: epoch=%ld\n", static_cast<long>(time(nullptr)));
+#endif
   }
 }
 
@@ -91,6 +95,7 @@ void MqttService::begin(const char *broker, int port, const char *id, const char
   lastAttempt = 0;
 
 #if SMARTHOME_MQTT_TLS
+  static const char *BROKER_TLS_HOSTNAME = "broker.smart-home.local";
   // Task H1, fail closed: with TLS on, refuse to ever connect unless the
   // port is valid and broker credentials plus a CA certificate are present.
   // The security/error log stays local (Serial only, no secrets printed).
@@ -104,6 +109,7 @@ void MqttService::begin(const char *broker, int port, const char *id, const char
   else
   {
     wifiClient.setCACert(SMARTHOME_CA_PEM);
+    wifiClient.setVerifyConfig(BROKER_TLS_HOSTNAME, SMARTHOME_CA_PEM);
   }
 #else
   tlsReady = true;

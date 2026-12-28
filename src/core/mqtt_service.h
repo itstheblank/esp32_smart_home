@@ -14,6 +14,36 @@
 #if SMARTHOME_MQTT_TLS
 #include <WiFiClientSecure.h>
 #include "tls_cert.h"
+
+// Mbed TLS 2.28.7 (Arduino-ESP32 2.0.x) does not match literal IPv4 strings
+// against iPAddress SANs during X.509 verification. When the broker address is
+// a literal IP, keep TCP aimed at that IP while strictly verifying the CA chain
+// and DNS SAN/CN against the broker certificate's canonical hostname.
+class BrokerTlsClient : public WiFiClientSecure
+{
+public:
+  using WiFiClientSecure::connect;
+
+  void setVerifyConfig(const char *verifyHost, const char *caPem)
+  {
+    _verifyHost = verifyHost;
+    _caPem = caPem;
+  }
+
+  int connect(const char *host, uint16_t port) override
+  {
+    IPAddress ip;
+    if (host != nullptr && ip.fromString(host) && _verifyHost != nullptr && _caPem != nullptr)
+    {
+      return WiFiClientSecure::connect(ip, port, _verifyHost, _caPem, nullptr, nullptr);
+    }
+    return WiFiClientSecure::connect(host, port);
+  }
+
+private:
+  const char *_verifyHost = nullptr;
+  const char *_caPem = nullptr;
+};
 #else
 #include <WiFiClient.h>
 #endif
@@ -51,7 +81,7 @@ private:
   static const int MAX_COMMANDS = 8;
 
 #if SMARTHOME_MQTT_TLS
-  WiFiClientSecure wifiClient;
+  BrokerTlsClient wifiClient;
 #else
   WiFiClient wifiClient;
 #endif
