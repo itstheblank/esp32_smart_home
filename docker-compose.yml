@@ -53,6 +53,12 @@ services:
       - ./certs/broker.crt:/opt/emqx/etc/certs/broker.crt:ro
       - ./certs/broker.key:/opt/emqx/etc/certs/broker.key:ro
       - ./certs/ca.crt:/opt/emqx/etc/certs/ca.crt:ro
+    healthcheck:
+      test: ["CMD", "emqx", "ctl", "status"]
+      interval: 10s
+      timeout: 15s
+      retries: 10
+      start_period: 25s
 
   server:
     build:

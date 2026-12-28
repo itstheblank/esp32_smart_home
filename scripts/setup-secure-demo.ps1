@@ -522,9 +522,10 @@ $targetAlias = if ($selectedNet) { [string]$selectedNet.Alias } else { "" }
 Show-NetworkTable -Candidates $candidates -SelectedIp $targetIp
 
 $parsed = Read-EnvValues $EnvPath
-$esp32Pwd  = Get-PreservedSecret $parsed "EMQX_ESP32_PASSWORD"
-$serverPwd = Get-PreservedSecret $parsed "EMQX_SERVER_PASSWORD"
-$apiToken  = Get-PreservedSecret $parsed "SERVER_AUTH_TOKEN"
+$esp32Pwd   = Get-PreservedSecret $parsed "EMQX_ESP32_PASSWORD"
+$serverPwd  = Get-PreservedSecret $parsed "EMQX_SERVER_PASSWORD"
+$emqxCookie = Get-PreservedSecret $parsed "EMQX_NODE__COOKIE"
+$apiToken   = Get-PreservedSecret $parsed "SERVER_AUTH_TOKEN"
 
 $corsForDemo = $CorsOrigins
 if (-not $corsForDemo -and $parsed.Active.ContainsKey("CORS_ALLOWED_ORIGINS") -and $parsed.Active["CORS_ALLOWED_ORIGINS"] -ne "*") {
@@ -543,6 +544,7 @@ $envContent = @"
 
 EMQX_ESP32_PASSWORD=$esp32Pwd
 EMQX_SERVER_PASSWORD=$serverPwd
+EMQX_NODE__COOKIE=$emqxCookie
 SERVER_AUTH_TOKEN=$apiToken
 MQTT_PASSWORD=
 
