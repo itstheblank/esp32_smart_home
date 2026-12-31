@@ -1,5 +1,5 @@
 # Dockerfile for Smart Home Web Server
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 LABEL maintainer="Smart Home Team"
 LABEL description="Web Service and MQTT Test Center for ESP32 Smart Home"
